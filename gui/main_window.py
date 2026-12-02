@@ -4,11 +4,17 @@ import sys
 from pathlib import PureWindowsPath
 from PySide6.QtGui import QPainter, QColor
 from gui.engine_client import EngineClient
+from core.engine_launcher import EngineLauncher
+
+from core.startup_manager import StartupManager
+from core.config_manager import load_config, save_config
+from gui.startup_notice_dialog import StartupNoticeDialog
 
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
     QWidget,
+    QCheckBox,
     QVBoxLayout,
     QHBoxLayout,
     QGridLayout,
@@ -150,6 +156,9 @@ class MainWindow(QMainWindow):
         self.selected_folder = None
         self.engine_client = EngineClient()
 
+        self.startup_manager = StartupManager()
+        self.config = load_config()
+
         self.stat_labels = {}
 
         self.header_status_label = None
@@ -158,6 +167,7 @@ class MainWindow(QMainWindow):
         self.pause_button = None
         self.resume_button = None
         self.stop_button = None
+        self.settings_button = None
 
         self.home_button = None
         self.history_button = None
@@ -222,10 +232,22 @@ class MainWindow(QMainWindow):
             lambda: self.change_page(2)
         )
 
+        self.settings_button = QPushButton("⚙  Ayarlar")
+        self.settings_button.setObjectName("nav_button")
+        self.settings_button.setCheckable(True)
+
+        self.settings_button.clicked.connect(
+            lambda: self.change_page(3)
+        )
+
+
         navigation.addWidget(self.home_button)
         navigation.addWidget(self.history_button)
         navigation.addWidget(self.rules_button)
+
         navigation.addStretch()
+
+        navigation.addWidget(self.settings_button)
 
         main_layout.addLayout(navigation)
 
@@ -235,12 +257,15 @@ class MainWindow(QMainWindow):
 
         self.home_page = self.create_home_page()
         self.history_page = self.create_history_page()
-
         self.rules_page = self.create_rules_page()
+        self.settings_page = self.create_settings_page()
 
         self.pages.addWidget(self.home_page)
         self.pages.addWidget(self.history_page)
         self.pages.addWidget(self.rules_page)
+        self.pages.addWidget(self.settings_page)
+
+
 
         main_layout.addWidget(self.pages)
 
@@ -534,10 +559,10 @@ class MainWindow(QMainWindow):
 
         self.pages.setCurrentIndex(index)
 
-        self.rules_button.setChecked(index == 2)
-
         self.home_button.setChecked(index == 0)
         self.history_button.setChecked(index == 1)
+        self.rules_button.setChecked(index == 2)
+        self.settings_button.setChecked(index == 3)
 
         if index == 1:
             self.refresh_history()
@@ -1119,9 +1144,215 @@ class MainWindow(QMainWindow):
                 str(error)
             )
 
+    def create_settings_page(self):
+
+        page = QWidget()
+
+        layout = QVBoxLayout(page)
+        layout.setSpacing(15)
+
+        title = QLabel("Ayarlar")
+        title.setObjectName("section_title")
+
+        description = QLabel(
+            "SmartFile Organizer uygulamasının genel ayarlarını yönetin."
+        )
+        description.setObjectName("description")
+
+        startup_title = QLabel("Windows Başlangıcı")
+        startup_title.setObjectName("section_title")
+
+        startup_description = QLabel(
+            "Bu özellik etkinleştirildiğinde SmartFile Organizer, "
+            "Windows oturumu açıldığında otomatik olarak başlar. "
+            "Motor, uygulamanın arayüzü kapalı olsa bile çalışmaya devam eder."
+        )
+        startup_description.setObjectName("description")
+        startup_description.setWordWrap(True)
+
+        switch_layout = QHBoxLayout()
+        switch_layout.setSpacing(12)
+
+        switch_label = QLabel(
+            "Windows ile otomatik başlat"
+        )
+        switch_label.setObjectName("description")
+
+        self.startup_switch = AnimatedSwitch(
+            checked=self.config["start_with_windows"]
+        )
+
+        self.startup_switch.toggled.connect(
+            self.handle_startup_toggle
+        )
+
+        switch_layout.addWidget(switch_label)
+        switch_layout.addStretch()
+        switch_layout.addWidget(self.startup_switch)
+
+        self.startup_status_label = QLabel()
+        self.startup_status_label.setObjectName("description")
+
+        self.update_startup_status(
+            self.config["start_with_windows"]
+        )
+
+        self.startup_info_button = QPushButton(
+            "Otomatik başlatma hakkında bilgi"
+        )
+        self.startup_info_button.setObjectName("secondary_button")
+
+        self.startup_info_button.clicked.connect(
+            self.show_startup_notice
+        )
+
+        if self.config["startup_notice_acknowledged"]:
+            self.startup_info_button.hide()
+
+        layout.addWidget(title)
+        layout.addWidget(description)
+        layout.addSpacing(15)
+        layout.addWidget(startup_title)
+        layout.addWidget(startup_description)
+        layout.addSpacing(8)
+        layout.addLayout(switch_layout)
+        layout.addWidget(self.startup_status_label)
+        layout.addWidget(self.startup_info_button)
+
+        layout.addStretch()
+
+        return page
+
+    def handle_startup_toggle(self, enabled):
+
+        if enabled:
+            self.enable_startup()
+        else:
+            self.disable_startup()
+
+    def show_startup_notice(self):
+
+        self.config["startup_notice_shown"] = True
+        save_config(self.config)
+
+        dialog = StartupNoticeDialog(self)
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.config["startup_notice_acknowledged"] = True
+            save_config(self.config)
+
+            self.startup_info_button.hide()
+
+            return True
+
+        return False
+
+    def enable_startup(self):
+
+        if not self.config["startup_notice_acknowledged"]:
+
+            if not self.config["startup_notice_shown"]:
+
+                if not self.show_startup_notice():
+                    self.startup_switch.setChecked(False)
+                    self.update_startup_status(False)
+                    return
+
+            else:
+
+                self.startup_switch.setChecked(False)
+                self.update_startup_status(False)
+
+                QMessageBox.information(
+                    self,
+                    "Bilgilendirme Gerekli",
+                    "Otomatik başlatmayı etkinleştirmeden önce "
+                    "bilgilendirmeyi okuyup onaylamalısınız. "
+                    "Bilgilendirme Ayarlar bölümündeki bilgi "
+                    "butonundan açılabilir."
+                )
+                return
+
+        if self.startup_manager.enable():
+
+            self.config["start_with_windows"] = True
+            save_config(self.config)
+
+            self.update_startup_status(True)
+
+            QMessageBox.information(
+                self,
+                "Otomatik Başlatma",
+                "SmartFile Organizer Windows başlangıcına eklendi."
+            )
+
+        else:
+
+            self.startup_switch.setChecked(False)
+
+            self.config["start_with_windows"] = False
+            save_config(self.config)
+
+            self.update_startup_status(False)
+
+            QMessageBox.warning(
+                self,
+                "İşlem Başarısız",
+                "Windows başlangıç görevi oluşturulamadı.\n\n"
+                f"Hata ayrıntısı:\n{self.startup_manager.last_error}"
+            )
+
+    def disable_startup(self):
+
+        if self.startup_manager.disable():
+
+            self.config["start_with_windows"] = False
+            save_config(self.config)
+
+            self.update_startup_status(False)
+
+            QMessageBox.information(
+                self,
+                "Otomatik Başlatma",
+                "SmartFile Organizer Windows başlangıcından kaldırıldı."
+            )
+
+        else:
+
+            self.startup_switch.setChecked(True)
+            self.update_startup_status(True)
+
+            QMessageBox.warning(
+                self,
+                "İşlem Başarısız",
+                "Windows başlangıç görevi kaldırılamadı."
+            )
+
+    def update_startup_status(self, enabled):
+
+        if enabled:
+            self.startup_status_label.setText(
+                "Durum: Windows başlangıcında etkin"
+            )
+        else:
+            self.startup_status_label.setText(
+                "Durum: Otomatik başlatma kapalı"
+            )
+
+
 def main():
 
     app = QApplication(sys.argv)
+
+    launcher = EngineLauncher()
+
+    if not launcher.start():
+        QMessageBox.critical(
+            None,
+            "Motor Başlatma Hatası",
+            "SmartFile Organizer motoru başlatılamadı."
+        )
+        sys.exit(1)
 
     window = MainWindow()
     window.show()

@@ -12,7 +12,7 @@ DEFAULT_CONFIG = {
     "source_folder": "C:/Users/User/Downloads",
     "auto_organize": True,
     "check_interval": 5,
-    "categories": {
+        "categories": {
         "documents": True,
         "images": True,
         "videos": True,
@@ -21,7 +21,10 @@ DEFAULT_CONFIG = {
         "programs": True,
         "development": True,
         "other": True
-    }
+    },
+    "startup_notice_shown": False,
+    "start_with_windows": False,
+    "startup_notice_acknowledged": False,
 }
 
 
@@ -36,7 +39,19 @@ def ensure_config(config_path: Path = CONFIG_PATH) -> dict:
             json.dump(DEFAULT_CONFIG, file, indent=4, ensure_ascii=False)
 
     with config_path.open("r", encoding="utf-8") as file:
-        return json.load(file)
+        config = json.load(file)
+
+    updated = False
+
+    for key, value in DEFAULT_CONFIG.items():
+        if key not in config:
+            config[key] = value
+            updated = True
+
+    if updated:
+        save_config(config, config_path)
+
+    return config
 
 
 
@@ -76,6 +91,14 @@ def validate_config(config: dict) -> bool:
     if type(categories) is not dict:
         return False
 
+    if type(config.get("startup_notice_shown")) is not bool:
+        return False
+
+    if type(config.get("startup_notice_acknowledged")) is not bool:
+        return False
+
+    if type(config.get("start_with_windows")) is not bool:
+        return False
     return all(type(value) is bool for value in categories.values())
 
 

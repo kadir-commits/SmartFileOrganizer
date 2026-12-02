@@ -1,7 +1,9 @@
-
+from core.config_manager import load_config, save_config
 from core.history_manager import read_history_records
 from core.engine import OrganizerEngine
 from core.ipc import IPCServer
+from core.process_lock import ProcessLock
+from core.paths import APP_DATA_DIR
 
 
 class EngineServer:
@@ -12,6 +14,9 @@ class EngineServer:
             source_folder=source_folder
         )
         self.ipc_server = IPCServer()
+        self.process_lock = ProcessLock(
+            APP_DATA_DIR / "server.lock"
+        )
 
         self._running = False
         self._connection = None
@@ -21,10 +26,22 @@ class EngineServer:
         if self._running:
             raise RuntimeError("EngineServer is already running.")
 
-        self.ipc_server.start()
+        if not self.process_lock.acquire():
+            raise RuntimeError("EngineServer is already running.")
+
+        try:
+            self.ipc_server.start()
+            self.engine.start()
+
+        except Exception:
+            self.ipc_server.close()
+            self.process_lock.release()
+            raise
+
         self._running = True
 
         print("EngineServer started.")
+        print("OrganizerEngine started.")
         print("Client bağlantısı bekleniyor...")
 
     def handle_command(self, message: dict) -> dict:
@@ -78,6 +95,10 @@ class EngineServer:
                     "message": "Folder can only be changed before engine startup."
                 }
 
+            config = load_config()
+            config["source_folder"] = str(folder.resolve())
+            save_config(config)
+
             self.engine = OrganizerEngine(
                 source_folder=folder
             )
@@ -90,19 +111,35 @@ class EngineServer:
                 }
             }
 
+
         elif command == "start":
+
+            if self.engine._state == "running":
+                return {
+
+                    "status": "success",
+
+                    "message": "Engine is already running."
+
+                }
 
             if self.engine._state != "created":
                 return {
+
                     "status": "error",
+
                     "message": "Engine cannot be started in its current state."
+
                 }
 
             self.engine.start()
 
             return {
+
                 "status": "success",
+
                 "message": "Engine started."
+
             }
 
         elif command == "pause":
@@ -359,8 +396,14 @@ class EngineServer:
 
         self._running = False
 
-        self.ipc_server.close()
-        self.engine.stop()
+        try:
+            self.ipc_server.close()
+            self.engine.stop()
+
+        finally:
+            self.process_lock.release()
+
+        print("EngineServer stopped.")
 
 def main():
 
