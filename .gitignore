@@ -1,0 +1,43 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environment
+.venv/
+venv/
+
+# IDE
+.idea/
+
+# Personal configuration
+data/settings.json
+data/rules.json
+
+# Personal history and backups
+data/history*.jsonl
+data/history*.txt
+data/*backup*
+data/*recovery*
+data/*.bak
+
+# Security and lock files
+*.key
+*.lock
+
+# Temporary files
+*.tmp
+*.temp
+
+# Logs
+*.log
+
+# Environment variables
+.env
+.env.*
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

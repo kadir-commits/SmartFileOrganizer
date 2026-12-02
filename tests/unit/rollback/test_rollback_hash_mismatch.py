@@ -1,0 +1,104 @@
+
+import hashlib
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from organizer.rollback import rollback_operation
+
+
+class TestRollbackHashMismatch(unittest.TestCase):
+
+    def calculate_hash(self, path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def test_modified_destination_is_preserved(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+
+            root = Path(temp_dir)
+
+            operation_id = "hash-mismatch-test"
+
+            source = root / "hash_test.txt"
+
+            category = root / "documents"
+            category.mkdir()
+
+            destination = category / "hash_test.txt"
+
+            # Uygulamanın taşıdığı ilk dosya.
+            destination.write_text(
+                "ORIGINAL FILE CONTENT",
+                encoding="utf-8"
+            )
+
+            original_hash = self.calculate_hash(destination)
+
+            # Dosya taşındıktan sonra içeriği değiştiriliyor.
+            destination.write_text(
+                "MODIFIED FILE CONTENT",
+                encoding="utf-8"
+            )
+
+            modified_content = destination.read_bytes()
+
+            history_path = root / "history.jsonl"
+
+            records = [
+                {
+                    "operation_id": operation_id,
+                    "event": "operation_started",
+                    "source_folder": str(root)
+                },
+                {
+                    "operation_id": operation_id,
+                    "event": "file_move_completed",
+                    "source_path": str(source),
+                    "destination_path": str(destination),
+                    "sha256": original_hash
+                }
+            ]
+
+            with history_path.open("w", encoding="utf-8") as file:
+                for record in records:
+                    file.write(
+                        json.dumps(record, ensure_ascii=False) + "\n"
+                    )
+
+            print("\nHASH UYUŞMAZLIĞI TESTİ BAŞLIYOR")
+
+            result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            print(result)
+
+            # Rollback reddedilmeli.
+            self.assertEqual(result["successful"], [])
+            self.assertEqual(len(result["failed"]), 1)
+
+            # Kaynak dosya oluşturulmamalı.
+            self.assertFalse(source.exists())
+
+            # Hedef dosya korunmalı.
+            self.assertTrue(destination.is_file())
+
+            self.assertEqual(
+                destination.read_bytes(),
+                modified_content
+            )
+
+            # Değiştirilen içerik gerçekten farklı olmalı.
+            self.assertNotEqual(
+                self.calculate_hash(destination),
+                original_hash
+            )
+
+            print("\nHASH UYUŞMAZLIĞI TESTİ BAŞARILI!")
+
+
+if __name__ == "__main__":
+    unittest.main()

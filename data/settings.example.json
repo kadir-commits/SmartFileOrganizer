@@ -1,0 +1,15 @@
+{
+    "source_folder": "C:/Users/User/Downloads",
+    "auto_organize": true,
+    "check_interval": 5,
+    "categories": {
+        "documents": true,
+        "images": true,
+        "videos": true,
+        "audio": true,
+        "archives": true,
+        "programs": true,
+        "development": true,
+        "other": true
+    }
+}
