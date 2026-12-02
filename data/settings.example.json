@@ -11,5 +11,8 @@
         "programs": true,
         "development": true,
         "other": true
-    }
+    },
+    "startup_notice_shown": false,
+    "startup_notice_acknowledged": false,
+    "start_with_windows": false
 }
