@@ -63,8 +63,13 @@ class MainWindow(QMainWindow):
         self.home_button = None
         self.history_button = None
         self.history_table = None
-
         self.create_ui()
+        # Kayıtlı kaynak klasörünü arayüzde göster
+        if self.selected_folder:
+            self.home_page.folder_path_label.setText(
+                self.selected_folder
+            )
+
 
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.refresh_status)

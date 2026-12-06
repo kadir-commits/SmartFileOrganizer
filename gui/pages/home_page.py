@@ -20,10 +20,9 @@ class HomePage(QWidget):
 
     def __init__(self):
         super().__init__()
-
         self.stat_labels = {}
-
         self.create_ui()
+
 
     def create_ui(self):
         layout = QVBoxLayout(self)
