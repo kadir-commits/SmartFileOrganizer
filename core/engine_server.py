@@ -270,7 +270,6 @@ class EngineServer:
 
 
         elif command == "history":
-
             limit = message.get("limit", 100)
 
             if (
@@ -284,9 +283,21 @@ class EngineServer:
                 }
 
             try:
+                source_folder = message.get("source_folder")
+
+                if source_folder is not None and (
+                        not isinstance(source_folder, str)
+                        or not source_folder.strip()
+                ):
+                    return {
+                        "status": "error",
+                        "message": "Invalid source folder."
+                    }
+
                 records = read_history_records(
                     self.engine.history_path,
-                    limit=limit
+                    limit=limit,
+                    source_folder=source_folder
                 )
 
             except (OSError, ValueError) as error:

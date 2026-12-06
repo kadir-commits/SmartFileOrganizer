@@ -185,7 +185,8 @@ def create_operation(
 
 def read_history_records(
     history_path: Path,
-    limit: int = 100
+    limit: int = 100,
+    source_folder: str | None = None
 ) -> list[dict]:
 
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
@@ -220,6 +221,37 @@ def read_history_records(
 
                 if isinstance(record, dict):
                     records.append(record)
+
+
+    if source_folder is not None:
+
+        target_folder = str(
+            Path(source_folder).expanduser().resolve()
+        ).casefold()
+
+        operation_folders = {}
+
+        for record in records:
+
+            if record.get("event") != "operation_started":
+                continue
+
+            operation_id = record.get("operation_id")
+            folder = record.get("source_folder")
+
+            if operation_id and folder:
+                operation_folders[operation_id] = str(
+                    Path(folder).expanduser().resolve()
+                ).casefold()
+
+
+        records = [
+            record
+            for record in records
+            if operation_folders.get(
+                record.get("operation_id")
+            ) == target_folder
+        ]
 
     records.sort(
         key=lambda record: record.get("timestamp", ""),

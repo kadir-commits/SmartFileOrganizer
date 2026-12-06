@@ -96,11 +96,16 @@ class EngineClient:
             {"enabled": enabled}
         )
 
-    def get_history(self, limit: int = 100) -> list[dict]:
+    def get_history(
+            self,
+            limit: int = 100,
+            source_folder: str | None = None
+    ) -> list[dict]:
 
         response = self.send_command(
             "history",
-            limit=limit
+            limit=limit,
+            source_folder=source_folder
         )
 
         if response.get("status") != "success":
