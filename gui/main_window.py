@@ -1,8 +1,8 @@
 import sys
 
 from gui.engine_client import EngineClient
+from pathlib import Path
 from core.engine_launcher import EngineLauncher
-
 from core.startup_manager import StartupManager
 from core.config_manager import load_config, save_config
 from gui.startup_notice_dialog import StartupNoticeDialog
@@ -48,9 +48,20 @@ class MainWindow(QMainWindow):
         self.rules_button = None
 
         self.config = load_config()
-        self.selected_folder = self.config["source_folder"]
+        self.selected_folder = self.config.get("source_folder", "")
+
+        if (
+                not self.selected_folder
+                or not Path(self.selected_folder).expanduser().is_dir()
+        ):
+            self.selected_folder = ""
+            self.config["source_folder"] = ""
+            save_config(self.config)
+
+        self.source_folder_valid = bool(self.selected_folder)
 
         self.engine_client = EngineClient()
+        self.engine_launcher = EngineLauncher()
         self.startup_manager = StartupManager()
 
         self.header_status_label = None
@@ -73,6 +84,25 @@ class MainWindow(QMainWindow):
 
         self.status_timer = QTimer(self)
         self.status_timer.timeout.connect(self.refresh_status)
+
+        if self.source_folder_valid:
+            try:
+                self.ensure_engine_server()
+
+                response = self.engine_client.send_command(
+                    "set_source_folder",
+                    source_folder=self.selected_folder
+                )
+
+                if response.get("status") != "success":
+                    raise RuntimeError(
+                        response.get("message", "Motor yapılandırılamadı.")
+                    )
+
+            except (ConnectionError, OSError, EOFError, RuntimeError) as error:
+                self.header_status_label.setText("● Bağlantı yok")
+                print(f"EngineServer başlatma hatası: {error}")
+
         self.status_timer.start(1000)
 
     def create_ui(self):
@@ -225,9 +255,16 @@ class MainWindow(QMainWindow):
 
     def refresh_history(self):
 
+        if not self.selected_folder:
+            self.history_page.display_records([])
+
+            self.statusBar().showMessage(
+                "Kaynak klasör seçilmedi."
+            )
+            return
+
         try:
-            if not self.engine_client.connected:
-                self.engine_client.connect()
+            self.ensure_engine_server()
 
             records = self.engine_client.get_history(
                 limit=200,
@@ -264,8 +301,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            if not self.engine_client.connected:
-                self.engine_client.connect()
+            self.ensure_engine_server()
 
             response = self.engine_client.send_command(
                 "set_source_folder",
@@ -283,13 +319,19 @@ class MainWindow(QMainWindow):
             self.selected_folder = folder
             self.home_page.folder_path_label.setText(folder)
 
+            self.config["source_folder"] = folder
+            self.source_folder_valid = True
+
+            save_config(self.config)
+            self.refresh_status()
+
             QMessageBox.information(
                 self,
                 "Başarılı",
                 "Kaynak klasör başarıyla ayarlandı."
             )
 
-        except (ConnectionError, OSError) as error:
+        except (ConnectionError, OSError, EOFError, RuntimeError) as error:
             QMessageBox.critical(
                 self,
                 "Bağlantı Hatası",
@@ -325,6 +367,18 @@ class MainWindow(QMainWindow):
 
     def refresh_status(self):
 
+        if not self.selected_folder:
+            self.home_page.stat_labels["engine_state"].setText(
+                "Klasör seçilmedi"
+            )
+
+            self.home_page.stat_labels["pending_tasks"].setText("0")
+            self.home_page.stat_labels["completed_tasks"].setText("0")
+            self.home_page.stat_labels["failed_tasks"].setText("0")
+
+            self.header_status_label.setText("● Klasör seçilmedi")
+            return
+
         try:
             if not self.engine_client.connected:
                 self.engine_client.connect()
@@ -336,8 +390,28 @@ class MainWindow(QMainWindow):
 
             data = response.get("data", {})
             task_manager = data.get("task_manager", {})
-
             state = data.get("engine_state", "unknown")
+
+            if state == "unconfigured":
+                self.selected_folder = ""
+                self.config["source_folder"] = ""
+                self.source_folder_valid = False
+                save_config(self.config)
+
+                self.home_page.folder_path_label.setText(
+                    "Kaynak klasör seçilmedi"
+                )
+
+                self.home_page.stat_labels["engine_state"].setText(
+                    "Klasör seçilmedi"
+                )
+
+                self.home_page.stat_labels["pending_tasks"].setText("0")
+                self.home_page.stat_labels["completed_tasks"].setText("0")
+                self.home_page.stat_labels["failed_tasks"].setText("0")
+
+                self.header_status_label.setText("● Klasör seçilmedi")
+                return
 
             state_names = {
                 "created": "Hazır",
@@ -349,7 +423,9 @@ class MainWindow(QMainWindow):
 
             display_state = state_names.get(state, state)
 
-            self.home_page.stat_labels["engine_state"].setText(display_state)
+            self.home_page.stat_labels["engine_state"].setText(
+                display_state
+            )
 
             self.home_page.stat_labels["pending_tasks"].setText(
                 str(task_manager.get("pending_tasks", 0))
@@ -369,8 +445,9 @@ class MainWindow(QMainWindow):
 
         except (ConnectionError, OSError, EOFError, RuntimeError):
             self.header_status_label.setText("● Bağlantı yok")
-            self.home_page.stat_labels["engine_state"].setText("Bağlantı yok")
-
+            self.home_page.stat_labels["engine_state"].setText(
+                "Bağlantı yok"
+            )
 
     def pause_engine(self):
 
@@ -415,17 +492,17 @@ class MainWindow(QMainWindow):
         if reply != QMessageBox.StandardButton.Yes:
             return
 
+        self.status_timer.stop()
+
         try:
-            self.status_timer.stop()
+            if not self.engine_client.connected:
+                self.engine_client.connect()
 
             response = self.engine_client.send_command("stop")
 
             if response.get("status") == "success":
 
-                self.status_timer.start(1000)
-
-                self.home_page.stat_labels["engine_state"].setText("Durduruldu")
-                self.header_status_label.setText("● Motor durduruldu")
+                self.refresh_status()
 
                 QMessageBox.information(
                     self,
@@ -434,36 +511,39 @@ class MainWindow(QMainWindow):
                 )
 
             else:
-                self.status_timer.start(1000)
-
                 QMessageBox.warning(
                     self,
                     "Durdurma Hatası",
                     response.get("message", "Bilinmeyen hata.")
                 )
 
-        except Exception as error:
+        except (ConnectionError, OSError, EOFError, RuntimeError) as error:
             QMessageBox.critical(
                 self,
                 "Hata",
                 str(error)
             )
 
+        finally:
+            self.status_timer.start(1000)
+
     def refresh_rules(self):
+
         try:
-            if not self.engine_client.connected:
-                self.engine_client.connect()
+            self.ensure_engine_server()
 
             rules = self.engine_client.get_rules()
 
             self.rules_page.display_rules(rules)
 
-        except Exception as error:
+        except (ConnectionError, OSError, EOFError, RuntimeError) as error:
+
             QMessageBox.warning(
                 self,
                 "Kural Yükleme Hatası",
                 str(error)
             )
+
     def open_add_rule_dialog(self):
 
         dialog = QDialog(self)
@@ -472,28 +552,24 @@ class MainWindow(QMainWindow):
 
         layout = QVBoxLayout(dialog)
 
-        # Kural adı
         layout.addWidget(QLabel("Kural Adı"))
 
         name_input = QLineEdit()
         name_input.setPlaceholderText("Örn: Python Projeleri")
         layout.addWidget(name_input)
 
-        # Anahtar kelimeler
         layout.addWidget(QLabel("Anahtar Kelimeler"))
 
         keywords_input = QLineEdit()
         keywords_input.setPlaceholderText("python, py, script")
         layout.addWidget(keywords_input)
 
-        # Hedef klasör
         layout.addWidget(QLabel("Hedef Klasör"))
 
         target_input = QLineEdit()
         target_input.setPlaceholderText("Örn: PythonProjeleri")
         layout.addWidget(target_input)
 
-        # Butonlar
         buttons = QDialogButtonBox(
             QDialogButtonBox.Save | QDialogButtonBox.Cancel
         )
@@ -517,6 +593,7 @@ class MainWindow(QMainWindow):
         target_folder = target_input.text().strip()
 
         try:
+            self.ensure_engine_server()
 
             self.engine_client.add_rule(
                 name=name,
@@ -533,7 +610,6 @@ class MainWindow(QMainWindow):
             )
 
         except Exception as error:
-
             QMessageBox.warning(
                 self,
                 "Kural Oluşturma Hatası",
@@ -554,6 +630,7 @@ class MainWindow(QMainWindow):
             return
 
         try:
+            self.ensure_engine_server()
 
             self.engine_client.delete_rule(rule_id)
 
@@ -566,7 +643,6 @@ class MainWindow(QMainWindow):
             )
 
         except Exception as error:
-
             QMessageBox.warning(
                 self,
                 "Silme Hatası",
@@ -574,8 +650,15 @@ class MainWindow(QMainWindow):
             )
 
     def toggle_rule(self, rule_id, enabled):
+
         try:
-            self.engine_client.set_rule_enabled(rule_id, enabled)
+            self.ensure_engine_server()
+
+            self.engine_client.set_rule_enabled(
+                rule_id,
+                enabled
+            )
+
             self.refresh_rules()
 
         except Exception as error:
@@ -690,19 +773,34 @@ class MainWindow(QMainWindow):
                 "Windows başlangıç girdisi kaldırılamadı."
             )
 
+    def closeEvent(self, event):
+
+        self.status_timer.stop()
+
+        try:
+            self.engine_client.close()
+
+        except (ConnectionError, OSError):
+            pass
+
+        event.accept()
+
+    def ensure_engine_server(self):
+
+        # Mevcut IPC bağlantısı varsa yeniden bağlantı testi yapma.
+        if self.engine_client.connected:
+            return
+
+        if not self.engine_launcher.is_running():
+            if not self.engine_launcher.start():
+                raise ConnectionError("EngineServer başlatılamadı.")
+
+        self.engine_client.connect()
+
+
 def main():
 
     app = QApplication(sys.argv)
-
-    launcher = EngineLauncher()
-
-    if not launcher.start():
-        QMessageBox.critical(
-            None,
-            "Motor Başlatma Hatası",
-            "SmartFile Organizer motoru başlatılamadı."
-        )
-        sys.exit(1)
 
     window = MainWindow()
     window.show()

@@ -4,15 +4,16 @@ from core.engine import OrganizerEngine
 from core.ipc import IPCServer
 from core.process_lock import ProcessLock
 from core.paths import APP_DATA_DIR
+from core.rule_manager import RuleManager
 
 
 class EngineServer:
 
     def __init__(self, source_folder=None):
 
-        self.engine = OrganizerEngine(
-            source_folder=source_folder
-        )
+        self.engine = None
+        self.rule_manager = RuleManager()
+
         self.ipc_server = IPCServer()
         self.process_lock = ProcessLock(
             APP_DATA_DIR / "server.lock"
@@ -31,7 +32,6 @@ class EngineServer:
 
         try:
             self.ipc_server.start()
-            self.engine.start()
 
         except Exception:
             self.ipc_server.close()
@@ -41,7 +41,6 @@ class EngineServer:
         self._running = True
 
         print("EngineServer started.")
-        print("OrganizerEngine started.")
         print("Client bağlantısı bekleniyor...")
 
     def handle_command(self, message: dict) -> dict:
@@ -64,6 +63,26 @@ class EngineServer:
 
         if command == "status":
 
+            if self.engine is not None:
+                self.clear_invalid_source_folder()
+
+            if self.engine is None:
+                return {
+                    "status": "success",
+                    "data": {
+                        "engine_state": "unconfigured",
+                        "watcher_running": False,
+                        "monitor_running": False,
+                        "task_manager": {
+                            "pending_tasks": 0,
+                            "active_tasks": 0,
+                            "completed_tasks": 0,
+                            "failed_tasks": 0,
+                            "shutdown": False
+                        }
+                    }
+                }
+
             return {
                 "status": "success",
                 "data": self.engine.get_status()
@@ -81,7 +100,7 @@ class EngineServer:
                     "message": "Invalid source folder."
                 }
 
-            folder = Path(source_folder).expanduser()
+            folder = Path(source_folder).expanduser().resolve()
 
             if not folder.is_dir():
                 return {
@@ -89,60 +108,116 @@ class EngineServer:
                     "message": "Selected folder does not exist."
                 }
 
-            if self.engine._state != "created":
+            self.clear_invalid_source_folder()
+
+            # Aynı klasör zaten yapılandırılmışsa yeniden yapılandırma.
+            if (
+                    self.engine is not None
+                    and self.engine.source_folder.resolve() == folder
+            ):
+                return {
+                    "status": "success",
+                    "message": "Source folder is already configured.",
+                    "data": {
+                        "source_folder": str(folder)
+                    }
+                }
+
+            # Farklı klasöre geçişte mevcut motor durumunu kontrol et.
+            if (
+                    self.engine is not None
+                    and self.engine._state != "created"
+            ):
                 return {
                     "status": "error",
                     "message": "Folder can only be changed before engine startup."
                 }
 
-            config = load_config()
-            config["source_folder"] = str(folder.resolve())
-            save_config(config)
+            try:
+                new_engine = OrganizerEngine(
+                    source_folder=folder,
+                    rule_manager=self.rule_manager
+                )
 
-            self.engine = OrganizerEngine(
-                source_folder=folder
-            )
+                config = load_config()
+                config["source_folder"] = str(folder)
+                save_config(config)
+
+                self.engine = new_engine
+
+            except Exception as error:
+                return {
+                    "status": "error",
+                    "message": str(error)
+                }
 
             return {
                 "status": "success",
                 "message": "Source folder updated.",
                 "data": {
-                    "source_folder": str(folder.resolve())
+                    "source_folder": str(folder)
                 }
             }
 
-
         elif command == "start":
+
+            if self.engine is None:
+                return {
+                    "status": "error",
+                    "message": "Please select a source folder first."
+                }
+
+            if self.clear_invalid_source_folder():
+                return {
+                    "status": "error",
+                    "message": "Source folder no longer exists. Please select another folder."
+                }
 
             if self.engine._state == "running":
                 return {
-
                     "status": "success",
-
                     "message": "Engine is already running."
-
                 }
 
             if self.engine._state != "created":
                 return {
-
                     "status": "error",
-
                     "message": "Engine cannot be started in its current state."
-
                 }
 
-            self.engine.start()
+            try:
+                self.engine.start()
+
+            except Exception as error:
+                return {
+                    "status": "error",
+                    "message": str(error)
+                }
 
             return {
-
                 "status": "success",
-
                 "message": "Engine started."
-
             }
 
         elif command == "pause":
+
+            if self.engine is None:
+                return {
+                    "status": "error",
+                    "message": "Engine is not configured."
+                }
+
+            if self.clear_invalid_source_folder():
+                return {
+                    "status": "error",
+                    "message": "Source folder no longer exists. Please select another folder."
+                }
+
+            if self.engine._state != "running":
+                return {
+                    "status": "error",
+                    "message": "Engine is not running."
+                }
 
             self.engine.pause()
 
@@ -153,6 +228,24 @@ class EngineServer:
 
         elif command == "resume":
 
+            if self.engine is None:
+                return {
+                    "status": "error",
+                    "message": "Engine is not configured."
+                }
+
+            if self.clear_invalid_source_folder():
+                return {
+                    "status": "error",
+                    "message": "Source folder no longer exists. Please select another folder."
+                }
+
+            if self.engine._state != "paused":
+                return {
+                    "status": "error",
+                    "message": "Engine is not paused."
+                }
+
             self.engine.resume()
 
             return {
@@ -162,17 +255,41 @@ class EngineServer:
 
         elif command == "scan":
 
-            result = self.engine.run_scan()
+            if self.engine is None:
+                return {
+                    "status": "error",
+                    "message": "Engine is not configured."
+                }
+
+            if self.clear_invalid_source_folder():
+                return {
+                    "status": "error",
+                    "message": "Source folder no longer exists. Please select another folder."
+                }
+
+            if self.engine._state not in {"running", "paused"}:
+                return {
+                    "status": "error",
+                    "message": "Engine is not running."
+                }
+
+            try:
+                result = self.engine.run_scan()
+
+            except Exception as error:
+                return {
+                    "status": "error",
+                    "message": str(error)
+                }
 
             return {
                 "status": "success",
                 "data": result
             }
 
-
         elif command == "get_rules":
 
-            rules = self.engine.rule_manager.get_rules()
+            rules = self.rule_manager.get_rules()
 
             return {
                 "status": "success",
@@ -188,7 +305,7 @@ class EngineServer:
             target_folder = message.get("target_folder", "")
 
             try:
-                rule = self.engine.rule_manager.add_rule(
+                rule = self.rule_manager.add_rule(
                     name=name,
                     keywords=keywords,
                     target_folder=target_folder
@@ -206,7 +323,6 @@ class EngineServer:
                 "data": rule
             }
 
-
         elif command == "delete_rule":
 
             rule_id = message.get("rule_id")
@@ -218,7 +334,7 @@ class EngineServer:
                 }
 
             try:
-                deleted_rule = self.engine.rule_manager.delete_rule(rule_id)
+                deleted_rule = self.rule_manager.delete_rule(rule_id)
 
             except (ValueError, TypeError) as error:
                 return {
@@ -231,7 +347,6 @@ class EngineServer:
                 "message": "Rule deleted.",
                 "data": deleted_rule
             }
-
 
         elif command == "update_rule":
 
@@ -251,7 +366,7 @@ class EngineServer:
                 }
 
             try:
-                updated_rule = self.engine.rule_manager.update_rule(
+                updated_rule = self.rule_manager.update_rule(
                     rule_id,
                     **changes
                 )
@@ -270,82 +385,140 @@ class EngineServer:
 
 
         elif command == "history":
+
             limit = message.get("limit", 100)
 
             if (
+
                     not isinstance(limit, int)
+
                     or isinstance(limit, bool)
+
                     or limit < 1
+
             ):
                 return {
+
                     "status": "error",
+
                     "message": "Invalid history limit."
+
+                }
+
+            source_folder = message.get("source_folder")
+
+            if source_folder is not None and (
+
+                    not isinstance(source_folder, str)
+
+                    or not source_folder.strip()
+
+            ):
+                return {
+
+                    "status": "error",
+
+                    "message": "Invalid source folder."
+
                 }
 
             try:
-                source_folder = message.get("source_folder")
+                from pathlib import Path
+                history_path = (
 
-                if source_folder is not None and (
-                        not isinstance(source_folder, str)
-                        or not source_folder.strip()
-                ):
-                    return {
-                        "status": "error",
-                        "message": "Invalid source folder."
-                    }
+                        Path(__file__).resolve().parents[1]
 
-                records = read_history_records(
-                    self.engine.history_path,
-                    limit=limit,
-                    source_folder=source_folder
+                        / "data"
+
+                        / "history.jsonl"
+
                 )
 
+                records = read_history_records(
+
+                    history_path,
+
+                    limit=limit,
+
+                    source_folder=source_folder
+
+                )
+
+
             except (OSError, ValueError) as error:
+
+                return {
+
+                    "status": "error",
+
+                    "message": str(error)
+
+                }
+
+            return {
+
+                "status": "success",
+
+                "data": {
+
+                    "records": records,
+
+                    "count": len(records)
+
+                }
+
+            }
+
+        elif command == "stop":
+
+            if self.engine is None:
+                return {
+                    "status": "success",
+                    "message": "Engine is not configured."
+                }
+
+            source_folder = self.engine.source_folder
+            history_path = self.engine.history_path
+
+            try:
+                self.engine.stop()
+
+            except Exception as error:
                 return {
                     "status": "error",
                     "message": str(error)
                 }
 
-            return {
-                "status": "success",
-                "data": {
-                    "records": records,
-                    "count": len(records)
-                }
-            }
+            if source_folder.is_dir():
 
+                try:
+                    self.engine = OrganizerEngine(
+                        source_folder=source_folder,
+                        history_path=history_path,
+                        rule_manager=self.rule_manager
+                    )
 
-        elif command == "stop":
+                except Exception as error:
+                    self.engine = None
+                    return {
+                        "status": "error",
+                        "message": str(error)
+                    }
 
-            source_folder = self.engine.source_folder
-
-            history_path = self.engine.history_path
-
-            # Mevcut motoru güvenli şekilde durdur.
-
-            self.engine.stop()
-
-            # Aynı ayarlarla yeni ve başlatılabilir motor oluştur.
-
-            self.engine = OrganizerEngine(
-
-                source_folder=source_folder,
-
-                history_path=history_path
-
-            )
+            else:
+                config = load_config()
+                config["source_folder"] = ""
+                save_config(config)
+                self.engine = None
 
             return {
-
                 "status": "success",
-
                 "message": "Engine stopped. Server is still running."
-
             }
 
         return {
             "status": "error",
-            "message": f"Unknown command: {command}"
+            "message": "Unknown command."
         }
 
     def serve(self) -> None:
@@ -409,12 +582,35 @@ class EngineServer:
 
         try:
             self.ipc_server.close()
-            self.engine.stop()
+            if self.engine is not None:
+                self.engine.stop()
+                self.engine = None
 
         finally:
             self.process_lock.release()
 
         print("EngineServer stopped.")
+
+    def clear_invalid_source_folder(self):
+
+        if self.engine is None:
+            return False
+
+        if self.engine.source_folder.is_dir():
+            return False
+
+        try:
+            self.engine.stop()
+        except Exception:
+            pass
+
+        config = load_config()
+        config["source_folder"] = ""
+        save_config(config)
+
+        self.engine = None
+
+        return True
 
 def main():
 

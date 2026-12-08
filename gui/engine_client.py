@@ -25,9 +25,14 @@ class EngineClient:
             **parameters
         }
 
-        self.client.send(message)
+        try:
+            self.client.send(message)
+            return self.client.receive()
 
-        return self.client.receive()
+        except (ConnectionError, OSError, EOFError):
+            self.client.close()
+            self.connected = False
+            raise
 
     def get_rules(self) -> list[dict]:
 

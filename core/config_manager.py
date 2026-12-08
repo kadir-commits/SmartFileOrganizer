@@ -9,7 +9,7 @@ CONFIG_PATH = (
 )
 
 DEFAULT_CONFIG = {
-    "source_folder": "C:/Users/User/Downloads",
+    "source_folder": "",
     "auto_organize": True,
     "check_interval": 5,
         "categories": {
@@ -100,6 +100,7 @@ def validate_config(config: dict) -> bool:
     if type(config.get("start_with_windows")) is not bool:
         return False
     return all(type(value) is bool for value in categories.values())
+
 
 
 

@@ -38,14 +38,15 @@ logger = logging.getLogger(__name__)
 class OrganizerEngine:
 
     def __init__(
-        self,
-        source_folder: Path | None = None,
-        history_path: Path | None = None
+            self,
+            source_folder: Path | None = None,
+            history_path: Path | None = None,
+            rule_manager: RuleManager | None = None
     ):
 
         self.config = load_config()
 
-        self.rule_manager = RuleManager()
+        self.rule_manager = rule_manager if rule_manager is not None else RuleManager()
 
         if source_folder is None:
             source_folder = self.config["source_folder"]

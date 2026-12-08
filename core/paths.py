@@ -14,3 +14,7 @@ APP_DATA_DIR.mkdir(
 )
 
 IPC_KEY_PATH = APP_DATA_DIR / "ipc.key"
+
+ROLLBACK_PROTECTION_PATH = (
+    APP_DATA_DIR / "rollback_protection.json"
+)
