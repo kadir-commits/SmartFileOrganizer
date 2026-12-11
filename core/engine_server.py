@@ -1,5 +1,8 @@
 from core.config_manager import load_config, save_config
-from core.history_manager import read_history_records
+from core.history_manager import (
+    read_history_records,
+    read_operations
+)
 from core.engine import OrganizerEngine
 from core.ipc import IPCServer
 from core.process_lock import ProcessLock
@@ -381,6 +384,103 @@ class EngineServer:
                 "status": "success",
                 "message": "Rule updated.",
                 "data": updated_rule
+            }
+
+        elif command == "rollback":
+
+            if self.engine is None:
+                return {
+                    "status": "error",
+                    "message": "Engine is not configured."
+                }
+
+            if self.clear_invalid_source_folder():
+                return {
+                    "status": "error",
+                    "message": "Source folder no longer exists."
+                }
+
+            operation_id = message.get("operation_id")
+
+            if not isinstance(operation_id, str) or not operation_id.strip():
+                return {
+                    "status": "error",
+                    "message": "Invalid operation ID."
+                }
+
+            try:
+                result = self.engine.rollback(operation_id)
+
+            except (ValueError, RuntimeError, OSError) as error:
+                return {
+                    "status": "error",
+                    "message": str(error)
+                }
+
+            except Exception as error:
+                return {
+                    "status": "error",
+                    "message": f"Rollback failed: {error}"
+                }
+
+            return {
+                "status": "success",
+                "data": result
+            }
+
+        elif command == "operations":
+
+            limit = message.get("limit", 100)
+
+            if (
+                not isinstance(limit, int)
+                or isinstance(limit, bool)
+                or limit < 1
+            ):
+                return {
+                    "status": "error",
+                    "message": "Invalid operations limit."
+                }
+
+            source_folder = message.get("source_folder")
+
+            if source_folder is not None and (
+                not isinstance(source_folder, str)
+                or not source_folder.strip()
+            ):
+                return {
+                    "status": "error",
+                    "message": "Invalid source folder."
+                }
+
+            try:
+                from pathlib import Path
+
+                history_path = (
+                    Path(__file__).resolve().parents[1]
+                    / "data"
+                    / "history.jsonl"
+                )
+
+                operations = read_operations(
+                    history_path,
+                    limit=limit,
+                    source_folder=source_folder
+                )
+
+            except (OSError, ValueError) as error:
+
+                return {
+                    "status": "error",
+                    "message": str(error)
+                }
+
+            return {
+                "status": "success",
+                "data": {
+                    "operations": operations,
+                    "count": len(operations)
+                }
             }
 
 

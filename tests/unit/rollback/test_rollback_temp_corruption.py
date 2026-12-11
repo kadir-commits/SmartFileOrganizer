@@ -62,7 +62,12 @@ class TestRollbackTempCorruption(unittest.TestCase):
                     "destination_path": str(destination),
                     "temporary_path": str(temporary),
                     "sha256": expected_hash
-                }
+                },
+                {
+                    "operation_id": operation_id,
+                    "event": "operation_finished",
+                    "status": "completed"
+                },
             ]
 
             with history_path.open("w", encoding="utf-8") as file:

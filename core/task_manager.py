@@ -16,6 +16,7 @@ class TaskManager:
         self._active_tasks = 0
         self._completed_tasks = 0
         self._failed_tasks = 0
+        self._skipped_tasks = 0
         self._shutdown = False
 
     @staticmethod
@@ -63,8 +64,11 @@ class TaskManager:
         task["_task_key"] = task_key
         return task
 
-    def complete_task(self, task: dict, successful: bool = True) -> None:
+    def complete_task(self, task: dict, result: str = "completed") -> None:
         task_key = task.get("_task_key")
+
+        if result not in ("completed", "failed", "skipped"):
+            raise ValueError("Invalid task result.")
 
         with self._lock:
             if task_key not in self._tasks:
@@ -75,12 +79,15 @@ class TaskManager:
 
             self._active_tasks -= 1
 
-            if successful:
+            if result == "completed":
                 self._completed_tasks += 1
-            else:
+
+            elif result == "failed":
                 self._failed_tasks += 1
 
-            # Tamamlanan görevin anahtarını temizle.
+            else:
+                self._skipped_tasks += 1
+
             self._tasks.pop(task_key)
 
         self._queue.task_done()
@@ -105,6 +112,7 @@ class TaskManager:
                 ),
                 "active_tasks": self._active_tasks,
                 "completed_tasks": self._completed_tasks,
+                "skipped_tasks": self._skipped_tasks,
                 "failed_tasks": self._failed_tasks,
                 "shutdown": self._shutdown
             }

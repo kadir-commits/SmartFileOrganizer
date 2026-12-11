@@ -28,8 +28,10 @@ from organizer.rule_engine import evaluate_rules
 
 from core.task_manager import TaskManager
 from core.history_manager import create_operation, record_event
+from core.rollback_protection import is_file_protected
 from core.config_manager import load_config
 from core.process_lock import ProcessLock
+
 
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,8 @@ class OrganizerEngine:
             history_path: Path | None = None,
             rule_manager: RuleManager | None = None
     ):
+
+        self._rollback_lock = Lock()
 
         self.config = load_config()
 
@@ -678,11 +682,11 @@ class OrganizerEngine:
 
                 continue
 
-            successful = False
+            result = "failed"
 
             try:
 
-                successful = self._process_task(task)
+                result = self._process_task(task)
 
             except Exception as error:
 
@@ -704,25 +708,25 @@ class OrganizerEngine:
 
                 self.task_manager.complete_task(
                     task,
-                    successful=successful
+                    result=result
                 )
 
                 self._finish_operation_task(
                     task["operation_id"],
-                    successful
+                    result
                 )
 
     # ======================================================
     # FILE PROCESSING
     # ======================================================
 
-    def _process_task(self, task: dict) -> bool:
+    def _process_task(self, task: dict) -> str:
 
         source_path = Path(task["path"]).resolve()
 
         # Taşıma öncesi son güvenlik kontrolleri.
         if source_path.parent != self.source_folder:
-            return False
+            return "failed"
 
         if not validate(task):
             record_event(
@@ -732,7 +736,20 @@ class OrganizerEngine:
                 source_path=str(source_path),
                 reason="File is no longer valid."
             )
-            return False
+            return "skipped"
+
+        # Rollback ile korunan dosyaları yeniden taşıma.
+        file_hash = calculate_hash(source_path)
+
+        if is_file_protected(source_path, file_hash):
+            record_event(
+                task["operation_id"],
+                "file_move_skipped",
+                self.history_path,
+                source_path=str(source_path),
+                reason="File is protected by rollback."
+            )
+            return "skipped"
 
         # Hedef klasörü belirle.
         if "destination_path" in task:
@@ -753,7 +770,7 @@ class OrganizerEngine:
                 "Unsafe destination rejected: %s",
                 destination_folder
             )
-            return False
+            return "failed"
 
         directory_existed = destination_folder.is_dir()
 
@@ -800,53 +817,44 @@ class OrganizerEngine:
             **event_data
         )
 
-        return True
+        return "completed"
 
     # ======================================================
     # OPERATION TRACKING
     # ======================================================
 
     def _finish_operation_task(
-        self,
-        operation_id: str,
-        successful: bool
+            self,
+            operation_id: str,
+            result: str
     ) -> None:
-
-        finished = False
-        status = None
 
         with self._operation_lock:
 
             if operation_id not in self._operation_remaining:
                 return
 
-            if not successful:
+            if result == "failed":
                 self._operation_errors[operation_id] += 1
 
             self._operation_remaining[operation_id] -= 1
 
             if self._operation_remaining[operation_id] == 0:
-
-                finished = True
-
                 status = (
                     "completed"
                     if self._operation_errors[operation_id] == 0
                     else "completed_with_errors"
                 )
 
+                record_event(
+                    operation_id,
+                    "operation_finished",
+                    self.history_path,
+                    status=status
+                )
+
                 del self._operation_remaining[operation_id]
                 del self._operation_errors[operation_id]
-
-        if finished:
-
-            record_event(
-                operation_id,
-                "operation_finished",
-                self.history_path,
-                status=status
-            )
-
     # ======================================================
     # STATUS
     # ======================================================
@@ -888,9 +896,61 @@ class OrganizerEngine:
 
     def rollback(self, operation_id: str) -> dict:
 
-        from organizer.rollback import rollback_operation
-
-        return rollback_operation(
-            operation_id,
-            self.history_path
+        from organizer.rollback import (
+            rollback_operation,
+            load_history
         )
+
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            raise ValueError("Invalid operation ID.")
+
+        if not self._rollback_lock.acquire(blocking=False):
+            raise RuntimeError(
+                "Another rollback operation is already running."
+            )
+
+        try:
+
+            # Operasyon hâlâ çalışıyor veya kuyrukta bekliyor mu?
+            with self._operation_lock:
+
+                if operation_id in self._operation_remaining:
+                    raise RuntimeError(
+                        "Operation hâlâ devam ediyor. Rollback yapılamaz."
+                    )
+
+            # Operasyonun geçmiş kaydını oku.
+            history = load_history(self.history_path)
+
+            operation_started = next(
+                (
+                    record
+                    for record in history
+                    if (
+                        record.get("operation_id") == operation_id
+                        and record.get("event") == "operation_started"
+                )
+                ),
+                None
+            )
+
+            if operation_started is None:
+                raise ValueError("Operation bulunamadı.")
+
+            # Operasyonun klasörünü doğrula.
+            operation_folder = Path(
+                operation_started["source_folder"]
+            ).resolve()
+
+            if operation_folder != self.source_folder:
+                raise RuntimeError(
+                    "Operation seçili klasöre ait değil."
+                )
+
+            return rollback_operation(
+                operation_id,
+                self.history_path
+            )
+
+        finally:
+            self._rollback_lock.release()

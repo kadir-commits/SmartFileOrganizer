@@ -92,6 +92,11 @@ class HomePage(QWidget):
             "Başarısız İşlem", "failed_tasks", "0"
         )
 
+        self.add_stat_card(
+            stats_layout, 2, 0,
+            "Atlanan İşlem", "skipped_tasks", "0"
+        )
+
         layout.addLayout(stats_layout)
 
         # Controls

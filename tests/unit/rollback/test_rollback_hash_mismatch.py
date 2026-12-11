@@ -58,6 +58,11 @@ class TestRollbackHashMismatch(unittest.TestCase):
                     "source_path": str(source),
                     "destination_path": str(destination),
                     "sha256": original_hash
+                },
+                {
+                    "operation_id": operation_id,
+                    "event": "operation_finished",
+                    "status": "completed"
                 }
             ]
 

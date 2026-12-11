@@ -19,8 +19,12 @@ _PROTECTION_LOCK = threading.RLock()
 # PATH NORMALIZATION
 # --------------------------------------------------
 
-def normalize_path(path: str) -> str:
+
+def normalize_path(path: str | Path) -> str:
     """Normalize a file path for comparison."""
+
+    if isinstance(path, Path):
+        path = str(path)
 
     if not isinstance(path, str) or not path.strip():
         raise ValueError("Invalid file path.")
@@ -28,6 +32,7 @@ def normalize_path(path: str) -> str:
     return str(
         Path(path).expanduser().resolve()
     ).casefold()
+
 
 
 # --------------------------------------------------
@@ -173,7 +178,7 @@ def add_protected_file(path, sha256, operation_id):
 
         filtered_records.append({
             "path": str(Path(path).expanduser().resolve()),
-            "sha256": sha256,
+            "sha256": sha256.lower(),
             "operation_id": operation_id
         })
 
@@ -205,7 +210,7 @@ def is_file_protected(path, sha256):
             if record_path != normalized_path:
                 continue
 
-            if record["sha256"] == sha256:
+            if record["sha256"].lower() == sha256.lower():
                 return True
 
             # File content changed.

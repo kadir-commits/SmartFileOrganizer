@@ -1,14 +1,17 @@
+
 from core.history_manager import (
     append_history_record,
     history_file_lock
 )
-
 
 import json
 import hashlib
 import os
 import tempfile
 from pathlib import Path
+from datetime import datetime, timezone
+
+from core.rollback_protection import add_protected_file
 
 
 # --------------------------------------------------
@@ -39,16 +42,13 @@ def load_history(history_path: Path) -> list:
 
     records = []
 
-    # Okuma sırasında da yazma kilidini kullan.
     with history_file_lock(history_path):
-
         with history_path.open(
             "r",
             encoding="utf-8"
         ) as file:
 
             for line_number, line in enumerate(file, start=1):
-
                 if not line.strip():
                     continue
 
@@ -63,11 +63,7 @@ def load_history(history_path: Path) -> list:
     return records
 
 
-from datetime import datetime, timezone
-
-
 def save_history(record: dict, history_path: Path) -> None:
-
     record = record.copy()
 
     record.setdefault(
@@ -80,6 +76,7 @@ def save_history(record: dict, history_path: Path) -> None:
         history_path
     )
 
+
 # --------------------------------------------------
 # PATH VALIDATION
 # --------------------------------------------------
@@ -91,12 +88,15 @@ def is_inside_folder(path: Path, folder: Path) -> bool:
     try:
         path.relative_to(folder)
         return path != folder
+
     except ValueError:
         return False
 
 
 def get_record_key(record: dict) -> str:
-    return str(Path(record["destination_path"]).resolve()).casefold()
+    return str(
+        Path(record["destination_path"]).resolve()
+    ).casefold()
 
 
 # --------------------------------------------------
@@ -122,11 +122,9 @@ def restore_file(
             "Dosyanın SHA-256 kaydı bulunamadı."
         )
 
-    # Kaynak doğrudan ana klasör içerisinde olmalı.
     if source.parent != root_folder:
         raise ValueError("Geçersiz kaynak dosya yolu.")
 
-    # Hedef kategori klasörünün içerisinde olmalı.
     if not is_inside_folder(destination, root_folder):
         raise ValueError("Geçersiz hedef dosya yolu.")
 
@@ -152,8 +150,6 @@ def restore_file(
 
     if source.exists():
 
-        # Kaynak zaten varsa yalnızca önceki rollback
-        # işleminin oluşturduğu dosya olduğunu doğrula.
         if rollback_started_record is None:
             raise FileExistsError(
                 f"Kaynak konumda zaten dosya var: {source}"
@@ -174,7 +170,12 @@ def restore_file(
                 "Geri alınan dosyanın hash değeri uyuşmuyor."
             )
 
-        # Hedef hâlâ varsa içeriğini doğrula ve kaldır.
+        add_protected_file(
+            source,
+            expected_hash,
+            record["operation_id"]
+        )
+
         if destination.exists():
 
             if calculate_hash(destination) != expected_hash:
@@ -184,7 +185,6 @@ def restore_file(
 
             destination.unlink()
 
-        # Hedef artık yok. Geri alma tamamlandı.
         save_history(
             {
                 "operation_id": record["operation_id"],
@@ -216,13 +216,10 @@ def restore_file(
             "Rollback reddedildi."
         )
 
-
     # --------------------------------------------------
     # PREPARE TEMPORARY COPY
     # --------------------------------------------------
 
-    # Önceki yarım kalmış işlemden kullanılabilecek
-    # doğrulanmış bir geçici dosya var mı?
     temporary_is_valid = (
         temporary_path is not None
         and temporary_path.is_file()
@@ -230,12 +227,9 @@ def restore_file(
     )
 
     if temporary_is_valid:
-        # Geçici dosya sağlam. Aynen kullanabiliriz.
         pass
 
     else:
-        # Önceden kaydedilmiş geçici dosya varsa
-        # fakat doğrulamadan geçemiyorsa temizle.
         if temporary_path is not None and temporary_path.exists():
 
             if not temporary_path.is_file():
@@ -245,7 +239,6 @@ def restore_file(
 
             temporary_path.unlink()
 
-        # Yeni geçici dosya oluştur.
         descriptor, temporary_name = tempfile.mkstemp(
             prefix=".rollback_",
             suffix=".tmp",
@@ -285,7 +278,6 @@ def restore_file(
 
             raise
 
-        # Yeni geçici dosyanın yolunu history dosyasına kaydet.
         save_history(
             {
                 "operation_id": record["operation_id"],
@@ -298,13 +290,10 @@ def restore_file(
             history_path
         )
 
-
     # --------------------------------------------------
     # RESTORE WITHOUT OVERWRITING
     # --------------------------------------------------
 
-    # os.link mevcut kaynak dosyanın üzerine yazmaz.
-    # Kaynak klasör ile geçici dosya aynı disk üzerindedir.
     os.link(temporary_path, source)
 
     if calculate_hash(source) != expected_hash:
@@ -312,12 +301,16 @@ def restore_file(
             "Geri yüklenen dosyanın hash doğrulaması başarısız."
         )
 
+    add_protected_file(
+        source,
+        expected_hash,
+        record["operation_id"]
+    )
+
     # --------------------------------------------------
     # REMOVE ORIGINAL DESTINATION
     # --------------------------------------------------
 
-    # Bu işlem başarısız olursa geçici dosya korunur.
-    # Sonraki rollback denemesi kaldığı yerden devam edebilir.
     destination.unlink()
 
     # --------------------------------------------------
@@ -335,7 +328,6 @@ def restore_file(
         history_path
     )
 
-    # Tamamlanma kaydı yazıldıktan sonra geçici bağlantıyı kaldır.
     if temporary_path.exists():
         temporary_path.unlink()
 
@@ -401,7 +393,6 @@ def remove_empty_directories(
             removed_directories.append(str(directory))
 
         except OSError:
-            # Dolu veya kaldırılamayan klasörlere dokunma.
             continue
 
     return removed_directories
@@ -438,6 +429,28 @@ def rollback_operation(
         None
     )
 
+    operation_finished = next(
+        (
+            record
+            for record in reversed(operation_records)
+            if record.get("event") == "operation_finished"
+        ),
+        None
+    )
+
+    if operation_finished is None:
+        raise RuntimeError(
+            "Operation henüz tamamlanmamış."
+        )
+
+    if operation_finished.get("status") not in (
+        "completed",
+        "completed_with_errors"
+    ):
+        raise RuntimeError(
+            "Bu operation rollback için uygun değil."
+        )
+
     if operation_started is None:
         raise ValueError(
             "Operation başlangıç kaydı bulunamadı."
@@ -468,7 +481,6 @@ def rollback_operation(
     successful = []
     failed = []
 
-    # Son taşınan dosyadan ilk taşınan dosyaya doğru geri al.
     for record in reversed(completed_moves):
 
         key = get_record_key(record)
@@ -495,7 +507,6 @@ def rollback_operation(
                 }
             )
 
-    # Yeni geçmiş kayıtlarını da yükle.
     updated_history = load_history(history_path)
 
     removed_directories = remove_empty_directories(

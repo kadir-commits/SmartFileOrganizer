@@ -120,6 +120,43 @@ class EngineClient:
 
         return response["data"]["records"]
 
+
+    def get_operations(
+            self,
+            limit: int = 100,
+            source_folder: str | None = None
+    ) -> list[dict]:
+
+        response = self.send_command(
+            "operations",
+            limit=limit,
+            source_folder=source_folder
+        )
+
+        if response.get("status") != "success":
+            raise RuntimeError(
+                response.get("message", "Operations could not be loaded.")
+            )
+
+        return response["data"]["operations"]
+
+    def rollback_operation(self, operation_id: str) -> dict:
+
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            raise ValueError("Invalid operation ID.")
+
+        response = self.send_command(
+            "rollback",
+            operation_id=operation_id
+        )
+
+        if response.get("status") != "success":
+            raise RuntimeError(
+                response.get("message", "Rollback failed.")
+            )
+
+        return response["data"]
+
     def close(self):
 
         if self.connected:
