@@ -284,7 +284,7 @@ class MainWindow(QMainWindow):
         self.settings_button.setChecked(index == 3)
 
         if index == 1:
-            self.refresh_history()
+            QTimer.singleShot(0, self.refresh_history)
 
         if index == 2:
             self.refresh_rules()
