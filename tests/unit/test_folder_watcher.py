@@ -1,111 +1,161 @@
 
-import time
+import tempfile
+import unittest
 from pathlib import Path
-from threading import Event, Lock
+from threading import Event
+
+from watchdog.events import (
+    FileCreatedEvent,
+    FileMovedEvent,
+    DirCreatedEvent,
+)
 
 from monitoring.folder_watcher import FolderWatcher
 from monitoring.event_handler import OrganizerEventHandler
 
 
-def main():
+class TestOrganizerEventHandler(unittest.TestCase):
 
-    folder_path = input(
-        "Test klasörünün yolunu gir: "
-    ).strip().strip('"')
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp_dir.name)
+        self.detected_files = []
 
-    test_folder = Path(folder_path).resolve()
+        self.handler = OrganizerEventHandler(
+            self.folder,
+            self.detected_files.append,
+        )
 
-    if not test_folder.is_dir():
-        print("Geçersiz klasör!")
-        return
+    def tearDown(self):
+        self.temp_dir.cleanup()
 
-    detected_files = []
-    detected_lock = Lock()
-    file_detected = Event()
+    def test_created_file_is_detected(self):
+        file_path = self.folder / "created.txt"
+        file_path.write_text("content", encoding="utf-8")
 
-    def on_file_detected(file_path: Path):
+        self.handler.on_created(FileCreatedEvent(str(file_path)))
 
-        file_path = Path(file_path)
+        self.assertEqual(self.detected_files, [file_path.resolve()])
 
-        if not file_path.is_file():
-            return
+    def test_moved_file_uses_destination_path(self):
+        source_path = self.folder / "source.tmp"
+        destination_path = self.folder / "destination.txt"
 
-        with detected_lock:
+        destination_path.write_text("content", encoding="utf-8")
 
+        event = FileMovedEvent(
+            str(source_path),
+            str(destination_path),
+        )
+
+        self.handler.on_moved(event)
+
+        self.assertEqual(
+            self.detected_files,
+            [destination_path.resolve()],
+        )
+
+    def test_ignored_files_and_directories(self):
+        temporary_file = self.folder / "download.crdownload"
+        temporary_file.write_text("temporary", encoding="utf-8")
+
+        nested_folder = self.folder / "nested"
+        nested_folder.mkdir()
+
+        nested_file = nested_folder / "nested.txt"
+        nested_file.write_text("nested", encoding="utf-8")
+
+        directory = self.folder / "new_folder"
+        directory.mkdir()
+
+        self.handler.on_created(
+            FileCreatedEvent(str(temporary_file))
+        )
+
+        self.handler.on_created(
+            FileCreatedEvent(str(nested_file))
+        )
+
+        self.handler.on_created(
+            DirCreatedEvent(str(directory))
+        )
+
+        self.assertEqual(self.detected_files, [])
+
+
+class TestFolderWatcher(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.folder = Path(self.temp_dir.name)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_invalid_folder_and_handler_are_rejected(self):
+        missing_folder = self.folder / "missing"
+
+        with self.assertRaises(FileNotFoundError):
+            FolderWatcher(missing_folder, OrganizerEventHandler(
+                self.folder, lambda path: None
+            ))
+
+        file_path = self.folder / "file.txt"
+        file_path.write_text("content", encoding="utf-8")
+
+        with self.assertRaises(NotADirectoryError):
+            FolderWatcher(file_path, OrganizerEventHandler(
+                self.folder, lambda path: None
+            ))
+
+        with self.assertRaises(TypeError):
+            FolderWatcher(self.folder, object())
+
+    def test_watcher_detects_file_and_stops_cleanly(self):
+        detected_event = Event()
+        detected_files = []
+
+        def on_file_detected(file_path):
             detected_files.append(file_path)
+            detected_event.set()
 
-            print(
-                f"Yeni dosya algılandı: {file_path.name}"
+        handler = OrganizerEventHandler(
+            self.folder,
+            on_file_detected,
+        )
+
+        watcher = FolderWatcher(self.folder, handler)
+
+        try:
+            watcher.start()
+
+            self.assertTrue(watcher.is_running)
+
+            with self.assertRaises(RuntimeError):
+                watcher.start()
+
+            file_path = self.folder / "detected.txt"
+            file_path.write_text("content", encoding="utf-8")
+
+            self.assertTrue(
+                detected_event.wait(timeout=5),
+                "Watcher did not detect the created file.",
             )
 
-            file_detected.set()
+            self.assertIn(file_path.resolve(), detected_files)
 
-    handler = OrganizerEventHandler(
-        test_folder,
-        on_file_detected
-    )
+        finally:
+            watcher.stop()
 
-    watcher = FolderWatcher(
-        test_folder,
-        handler
-    )
+        self.assertFalse(watcher.is_running)
 
-    try:
-
-        print("\n1. WATCHER BAŞLATILIYOR...")
-
-        watcher.start()
-
-        print("Watcher durumu:", watcher.is_running)
-
-        if not watcher.is_running:
-            print("TEST BAŞARISIZ: Watcher başlatılamadı.")
-            return
-
-        print("\n2. DOSYA ALGILAMA TESTİ")
-
-        print("Test klasörüne yeni bir dosya kopyala.")
-        print("60 saniye boyunca bekleniyor...\n")
-
-        detected = file_detected.wait(timeout=60)
-
-        if detected:
-
-            print("\n3. ALGILANAN DOSYALAR")
-
-            with detected_lock:
-                results = list(detected_files)
-
-            for file_path in results:
-                print("-", file_path.name)
-
-            print("\nAlgılama sayısı:", len(results))
-
-            print("\nTEST BAŞARILI")
-            print("Watcher yeni dosyayı algıladı.")
-
-        else:
-
-            print("\nTEST BAŞARISIZ")
-            print("60 saniye içerisinde dosya algılanmadı.")
-
-    except Exception as error:
-
-        print("\nTEST HATASI:", error)
-
-    finally:
-
-        print("\n4. WATCHER KAPATILIYOR...")
-
+        # Stop işlemi tekrar çağrıldığında hata vermemeli.
         watcher.stop()
 
-        print("Watcher durumu:", watcher.is_running)
-
-        if not watcher.is_running:
-            print("Watcher düzgün kapatıldı.")
-        else:
-            print("UYARI: Watcher hâlâ çalışıyor.")
+        # Durdurulan watcher yeniden başlatılamamalı.
+        with self.assertRaises(RuntimeError):
+            watcher.start()
 
 
 if __name__ == "__main__":
-    main()
+    unittest.main()

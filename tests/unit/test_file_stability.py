@@ -1,95 +1,88 @@
 
-import time
+import tempfile
+import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from organizer.file_validator import (
     check_file_stability,
-    verify_file_stability
+    verify_file_stability,
 )
 
 
-def test_file_stability():
+class TestFileStability(unittest.TestCase):
 
-    user_path = input(
-        "Test dosyasının yolunu gir: "
-    ).strip().strip('"')
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.file_path = Path(self.temp_dir.name) / "test.txt"
+        self.file_path.write_text("first content", encoding="utf-8")
 
-    file_path = Path(user_path).resolve()
+    def tearDown(self):
+        self.temp_dir.cleanup()
 
-    if not file_path.is_file():
-        print("Dosya bulunamadı!")
-        return
+    def test_check_file_stability_records_file_information(self):
+        with patch("organizer.file_validator.time.monotonic", return_value=100):
+            file_info = check_file_stability(self.file_path)
 
-    print("\n1. DOSYA BİLGİLERİ")
+        self.assertIsNotNone(file_info)
+        self.assertEqual(file_info["path"], self.file_path)
+        self.assertEqual(file_info["size"], self.file_path.stat().st_size)
+        self.assertEqual(file_info["mtime"], self.file_path.stat().st_mtime_ns)
+        self.assertEqual(file_info["check_at"], 105)
 
-    try:
-        file_info = check_file_stability(file_path)
+    def test_check_file_stability_returns_none_for_missing_file(self):
+        missing_path = Path(self.temp_dir.name) / "missing.txt"
 
-        if file_info is None:
-            print("Dosya bilgileri alınamadı!")
-            return
+        self.assertIsNone(check_file_stability(missing_path))
 
-    except Exception as error:
-        print("Dosya kontrol hatası:", error)
-        return
+    def test_verify_returns_not_due_before_check_time(self):
+        file_info = check_file_stability(self.file_path)
+        file_info["check_at"] = 105
 
-    print("Dosya:", file_path.name)
-    print("İlk boyut:", file_info["size"], "byte")
-
-    print("\n2. KARARLILIK KONTROLÜ BAŞLIYOR...")
-
-    start_time = time.monotonic()
-    timeout = 120
-
-    changed_count = 0
-
-    while True:
-
-        if time.monotonic() - start_time > timeout:
-            print("\nTEST ZAMAN AŞIMINA UĞRADI.")
-            break
-
-        if not file_path.exists():
-            print("\nTEST BAŞARISIZ")
-            print("Dosya artık mevcut değil.")
-            break
-
-        try:
+        with patch("organizer.file_validator.time.monotonic", return_value=104):
             result = verify_file_stability(file_info)
 
-        except Exception as error:
-            print("\nTEST HATASI:", error)
-            break
+        self.assertEqual(result, "not_due")
 
-        if result == "not_due":
-            time.sleep(0.2)
-            continue
+    def test_verify_returns_stable_when_file_has_not_changed(self):
+        file_info = check_file_stability(self.file_path)
+        file_info["check_at"] = 0
 
-        if result == "changed":
-            changed_count += 1
+        with patch("organizer.file_validator.time.monotonic", return_value=200):
+            result = verify_file_stability(file_info)
 
-            print(
-                "Dosya değişti. Kontrol yeniden başlatıldı.",
-                f"(Değişim sayısı: {changed_count})"
-            )
+        self.assertEqual(result, "stable")
 
-            continue
+    def test_verify_returns_changed_and_updates_file_information(self):
+        with patch("organizer.file_validator.time.monotonic", return_value=100):
+            file_info = check_file_stability(self.file_path)
 
-        if result == "stable":
-            print("\nTEST BAŞARILI")
-            print("Dosya kararlı durumda.")
-            print("Boyut:", file_path.stat().st_size, "byte")
-            print("Değişim sayısı:", changed_count)
-            break
+        original_size = file_info["size"]
 
-        if result == "missing":
-            print("\nTEST BAŞARISIZ")
-            print("Dosya artık mevcut değil.")
-            break
+        self.file_path.write_text(
+            "updated content with more data",
+            encoding="utf-8",
+        )
 
-        print("\nBEKLENMEYEN SONUÇ:", result)
-        break
+        with patch("organizer.file_validator.time.monotonic", return_value=105):
+            result = verify_file_stability(file_info)
+
+        self.assertEqual(result, "changed")
+        self.assertNotEqual(file_info["size"], original_size)
+        self.assertEqual(file_info["size"], self.file_path.stat().st_size)
+        self.assertEqual(file_info["mtime"], self.file_path.stat().st_mtime_ns)
+        self.assertEqual(file_info["check_at"], 110)
+
+    def test_verify_returns_missing_when_file_is_deleted(self):
+        file_info = check_file_stability(self.file_path)
+        file_info["check_at"] = 0
+        self.file_path.unlink()
+
+        with patch("organizer.file_validator.time.monotonic", return_value=200):
+            result = verify_file_stability(file_info)
+
+        self.assertEqual(result, "missing")
 
 
 if __name__ == "__main__":
-    test_file_stability()
+    unittest.main()

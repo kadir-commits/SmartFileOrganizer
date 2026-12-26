@@ -219,6 +219,8 @@ def move_file(file_info: dict, destinations: dict) -> Path:
         destination / f".{uuid.uuid4().hex}.moving"
     )
 
+    target_created = False
+
     try:
 
         verify_source(file_info, source)
@@ -231,6 +233,7 @@ def move_file(file_info: dict, destinations: dict) -> Path:
             )
 
         os.link(temp_target, target)
+        target_created = True
 
         temp_target.unlink()
 
@@ -241,4 +244,8 @@ def move_file(file_info: dict, destinations: dict) -> Path:
     except Exception:
 
         temp_target.unlink(missing_ok=True)
+
+        if target_created:
+            target.unlink(missing_ok=True)
+
         raise

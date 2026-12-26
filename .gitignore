@@ -30,6 +30,10 @@ data/*.bak
 *.tmp
 *.temp
 
+# Temporary integration test folders
+collision_test_*/
+pause_test_*/
+
 # Logs
 *.log
 

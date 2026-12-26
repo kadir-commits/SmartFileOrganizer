@@ -5,10 +5,31 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+from unittest.mock import patch
 
 from pathlib import Path
 
 class TestIPCAuth(unittest.TestCase):
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        temp_path = Path(self.temp_dir.name)
+
+        self.key_path_patch = patch(
+            "core.ipc_auth.IPC_KEY_PATH",
+            temp_path / "ipc.key"
+        )
+        self.lock_path_patch = patch(
+            "core.ipc_auth.IPC_LOCK_PATH",
+            temp_path / "ipc.lock"
+        )
+
+        self.key_path_patch.start()
+        self.lock_path_patch.start()
+
+        self.addCleanup(self.lock_path_patch.stop)
+        self.addCleanup(self.key_path_patch.stop)
+        self.addCleanup(self.temp_dir.cleanup)
 
     def test_ipc_key_is_consistent(self):
 

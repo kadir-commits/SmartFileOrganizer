@@ -1,5 +1,5 @@
-
 import sys
+
 
 from pathlib import Path
 
@@ -289,6 +289,7 @@ class MainWindow(QMainWindow):
         if index == 2:
             self.refresh_rules()
 
+
     def refresh_history(self):
 
         if not self.selected_folder:
@@ -334,6 +335,7 @@ class MainWindow(QMainWindow):
                 "Geçmiş Yüklenemedi",
                 str(error)
             )
+
 
     def on_operation_selected(self, operation_id):
 

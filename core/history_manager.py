@@ -1,4 +1,3 @@
-
 import json
 import uuid
 import os
@@ -222,7 +221,6 @@ def read_history_records(
                 if isinstance(record, dict):
                     records.append(record)
 
-
     if source_folder is not None:
 
         target_folder = str(
@@ -244,7 +242,6 @@ def read_history_records(
                     Path(folder).expanduser().resolve()
                 ).casefold()
 
-
         records = [
             record
             for record in records
@@ -259,6 +256,7 @@ def read_history_records(
     )
 
     return records[:limit]
+
 
 def load_all_history_records(history_path: Path) -> list[dict]:
 
@@ -295,7 +293,6 @@ def load_all_history_records(history_path: Path) -> list[dict]:
     return records
 
 
-
 def read_operations(
     history_path: Path,
     limit: int = 100,
@@ -308,6 +305,7 @@ def read_operations(
     records = load_all_history_records(history_path)
 
     operations = {}
+    normalized_source_paths = {}
 
     # --------------------------------------------------
     # GROUP RECORDS
@@ -375,9 +373,15 @@ def read_operations(
             if not source_path:
                 continue
 
-            file_key = str(
-                Path(source_path).resolve()
-            ).casefold()
+            # Aynı dosya yolunu tekrar tekrar çözümlemeyi önle.
+            file_key = normalized_source_paths.get(source_path)
+
+            if file_key is None:
+                file_key = str(
+                    Path(source_path).resolve()
+                ).casefold()
+
+                normalized_source_paths[source_path] = file_key
 
             file_info = operation["_file_map"].get(file_key)
 
@@ -434,6 +438,15 @@ def read_operations(
     # --------------------------------------------------
 
     result = []
+
+    # Seçilen klasörü yalnızca bir kez çözümle.
+    target_folder = None
+    normalized_folders = {}
+
+    if source_folder is not None:
+        target_folder = str(
+            Path(source_folder).expanduser().resolve()
+        ).casefold()
 
     for operation in operations.values():
 
@@ -494,18 +507,19 @@ def read_operations(
         # Kaynak klasör filtresi.
         if source_folder is not None:
 
-            target_folder = str(
-                Path(source_folder).expanduser().resolve()
-            ).casefold()
-
             operation_folder = operation["source_folder"]
 
             if not operation_folder:
                 continue
 
-            normalized_folder = str(
-                Path(operation_folder).expanduser().resolve()
-            ).casefold()
+            normalized_folder = normalized_folders.get(operation_folder)
+
+            if normalized_folder is None:
+                normalized_folder = str(
+                    Path(operation_folder).expanduser().resolve()
+                ).casefold()
+
+                normalized_folders[operation_folder] = normalized_folder
 
             if normalized_folder != target_folder:
                 continue

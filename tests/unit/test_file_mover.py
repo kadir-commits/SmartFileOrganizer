@@ -1,139 +1,446 @@
-
+import hashlib
+import os
+import tempfile
+import unittest
 from pathlib import Path
-import uuid
+from unittest.mock import patch
 
-from core.engine import OrganizerEngine
+from organizer.file_mover import (
+    calculate_hash,
+    create_destination,
+    get_unique_path,
+    move_file,
+    verify_source,
+)
 
 
-def test_file_mover(user_path: str):
+class TestFileMover(unittest.TestCase):
 
-    source_folder = Path(user_path).resolve()
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name)
+        self.source_folder = self.root / "source"
+        self.destination_folder = self.root / "destination"
 
-    if not source_folder.is_dir():
-        raise NotADirectoryError(source_folder)
+        self.source_folder.mkdir()
+        self.destination_folder.mkdir()
 
-    original_files = [
-        file for file in source_folder.iterdir()
-        if file.is_file()
-    ]
+    def tearDown(self):
+        self.temp_dir.cleanup()
 
-    if not original_files:
-        print("Klasörde taşınabilecek dosya bulunamadı.")
-        return
+    def create_file_info(self, file_path, **extra):
+        stats = file_path.stat()
 
-    print("\nBULUNAN DOSYALAR")
+        return {
+            "path": file_path,
+            "size": stats.st_size,
+            "mtime": stats.st_mtime_ns,
+            **extra,
+        }
 
-    for file in original_files:
-        print("-", file.name)
-
-    print(f"\nToplam dosya: {len(original_files)}")
-
-    choice = input(
-        "\nBu dosyaların taşınmasını onaylıyor musun? (e/h): "
-    ).strip().lower()
-
-    if choice != "e":
-        print("İşlem iptal edildi.")
-        return
-
-    history_path = (
-        source_folder.parent
-        / f"file_mover_history_{uuid.uuid4().hex[:8]}.jsonl"
-    )
-
-    engine = OrganizerEngine(
-        source_folder=source_folder,
-        history_path=history_path
-    )
-
-    try:
-        print("\n1. ENGINE.RUN BAŞLATILIYOR...")
-
-        engine.config["auto_organize"] = False
-
-        engine.start()
-
-        engine.config["auto_organize"] = True
-
-        result = engine.run_scan()
-
-        print("\n2. TARAMA SONUCU")
-        print(result)
-
-        if result["queued"] == 0:
-            print("Taşınacak dosya bulunamadı.")
-            return
-
-        engine.task_manager.wait_until_empty()
-
-        status = engine.get_status()
-        task_status = status["task_manager"]
-
-        print("\n3. ENGINE DURUMU")
-        print(status)
-
-        print("\n4. DOSYA TAŞIMA SONUCU")
-
-        print(
-            "Tamamlanan görev:",
-            task_status["completed_tasks"]
+    def test_create_category_destination(self):
+        destinations = create_destination(
+            self.destination_folder,
+            [{"category": "documents"}],
         )
 
-        print(
-            "Başarısız görev:",
-            task_status["failed_tasks"]
+        expected = self.destination_folder / "documents"
+
+        self.assertEqual(destinations["documents"], expected)
+        self.assertTrue(expected.is_dir())
+
+    def test_create_custom_destination(self):
+        custom_folder = self.root / "custom"
+
+        destinations = create_destination(
+            self.destination_folder,
+            [{"destination_path": custom_folder}],
         )
 
-        print(
-            "Bekleyen görev:",
-            task_status["pending_tasks"]
+        resolved = custom_folder.resolve()
+
+        self.assertIn(str(resolved), destinations)
+        self.assertTrue(resolved.is_dir())
+
+    def test_create_destination_rejects_missing_category(self):
+        with self.assertRaises(ValueError):
+            create_destination(self.destination_folder, [{}])
+
+    def test_create_destination_rejects_invalid_category(self):
+        with self.assertRaises(ValueError):
+            create_destination(
+                self.destination_folder,
+                [{"category": "invalid"}],
+            )
+
+    def test_get_unique_path(self):
+        existing = self.destination_folder / "report.txt"
+        existing.write_text("old", encoding="utf-8")
+
+        result = get_unique_path(
+            self.destination_folder,
+            "report.txt",
         )
 
-        print(
-            "Aktif görev:",
-            task_status["active_tasks"]
+        self.assertEqual(
+            result,
+            self.destination_folder / "report (1).txt",
         )
 
-        print("\n5. KAYNAK DOSYA KONTROLÜ")
+    def test_get_unique_path_rejects_missing_destination(self):
+        missing = self.root / "missing"
 
-        remaining_files = [
-            file for file in original_files
-            if file.exists()
-        ]
+        with self.assertRaises(FileNotFoundError):
+            get_unique_path(missing, "file.txt")
 
-        moved_count = len(original_files) - len(remaining_files)
+    def test_calculate_hash(self):
+        file_path = self.source_folder / "hash.txt"
+        content = b"SmartFile Organizer"
 
-        print("Başlangıç dosyası:", len(original_files))
-        print("Kaynağından taşınan:", moved_count)
-        print("Kaynakta kalan:", len(remaining_files))
+        file_path.write_bytes(content)
 
-        for file in remaining_files:
-            print("KAYNAKTA KALDI:", file.name)
+        expected = hashlib.sha256(content).hexdigest()
 
-        if (
-            task_status["completed_tasks"] == result["queued"]
-            and task_status["failed_tasks"] == 0
-            and not remaining_files
+        self.assertEqual(calculate_hash(file_path), expected)
+
+    def test_verify_source_accepts_unchanged_file(self):
+        file_path = self.source_folder / "valid.txt"
+        file_path.write_text("original", encoding="utf-8")
+
+        file_info = self.create_file_info(file_path)
+
+        verify_source(file_info, file_path)
+
+    def test_verify_source_rejects_changed_size(self):
+        file_path = self.source_folder / "changed.txt"
+        file_path.write_text("original", encoding="utf-8")
+
+        file_info = self.create_file_info(file_path)
+        file_path.write_text("content has changed", encoding="utf-8")
+
+        with self.assertRaises(OSError):
+            verify_source(file_info, file_path)
+
+    def test_verify_source_rejects_changed_mtime(self):
+        file_path = self.source_folder / "mtime.txt"
+        file_path.write_text("same size", encoding="utf-8")
+
+        file_info = self.create_file_info(file_path)
+
+        file_path.write_text("same size", encoding="utf-8")
+        file_path.touch()
+
+        os.utime(
+            file_path,
+            ns=(
+                file_path.stat().st_atime_ns,
+                file_info["mtime"] + 2_000_000_000,
+            ),
+        )
+
+        with self.assertRaises(OSError):
+            verify_source(file_info, file_path)
+
+    def test_move_file_to_category(self):
+        source = self.source_folder / "document.txt"
+        source.write_text("document content", encoding="utf-8")
+
+        destinations = {
+            "documents": self.destination_folder,
+        }
+
+        file_info = self.create_file_info(
+            source,
+            category="documents",
+        )
+
+        result = move_file(file_info, destinations)
+
+        self.assertTrue(result.is_file())
+        self.assertEqual(
+            result.read_text(encoding="utf-8"),
+            "document content",
+        )
+        self.assertFalse(source.exists())
+
+    def test_move_file_preserves_existing_destination(self):
+        source = self.source_folder / "report.txt"
+        source.write_text("new content", encoding="utf-8")
+
+        existing = self.destination_folder / "report.txt"
+        existing.write_text("old content", encoding="utf-8")
+
+        destinations = {"documents": self.destination_folder}
+
+        file_info = self.create_file_info(
+            source,
+            category="documents",
+        )
+
+        result = move_file(file_info, destinations)
+
+        self.assertEqual(result.name, "report (1).txt")
+        self.assertEqual(
+            existing.read_text(encoding="utf-8"),
+            "old content",
+        )
+        self.assertEqual(
+            result.read_text(encoding="utf-8"),
+            "new content",
+        )
+
+    def test_move_file_rejects_missing_source(self):
+        missing = self.source_folder / "missing.txt"
+
+        with self.assertRaises(FileNotFoundError):
+            move_file(
+                {"path": missing, "category": "documents"},
+                {"documents": self.destination_folder},
+            )
+
+    def test_move_file_rejects_missing_destination_category(self):
+        source = self.source_folder / "file.txt"
+        source.write_text("content", encoding="utf-8")
+
+        with self.assertRaises(ValueError):
+            move_file(
+                {"path": source, "category": "documents"},
+                {},
+            )
+
+    def test_move_file_rejects_same_folder(self):
+        source = self.source_folder / "file.txt"
+        source.write_text("content", encoding="utf-8")
+
+        with self.assertRaises(ValueError):
+            move_file(
+                {"path": source, "category": "documents"},
+                {"documents": self.source_folder},
+            )
+
+    def test_move_file_across_devices(self):
+        source = self.source_folder / "document.txt"
+        source.write_text("document content", encoding="utf-8")
+
+        destinations = {"documents": self.destination_folder}
+        file_info = self.create_file_info(
+            source,
+            category="documents",
+        )
+
+        original_stat = Path.stat
+
+        def mocked_stat(path, *args, **kwargs):
+            result = original_stat(path, *args, **kwargs)
+
+            if path == source.resolve():
+                return type(
+                    "MockStat",
+                    (),
+                    {
+                        **{
+                            name: getattr(result, name)
+                            for name in dir(result)
+                            if not name.startswith("_")
+                        },
+                        "st_dev": 1,
+                    },
+                )()
+
+            if path == self.destination_folder.resolve():
+                return type(
+                    "MockStat",
+                    (),
+                    {
+                        **{
+                            name: getattr(result, name)
+                            for name in dir(result)
+                            if not name.startswith("_")
+                        },
+                        "st_dev": 2,
+                    },
+                )()
+
+            return result
+
+        with patch.object(Path, "stat", mocked_stat):
+            result = move_file(file_info, destinations)
+
+        self.assertTrue(result.is_file())
+        self.assertEqual(
+            result.read_text(encoding="utf-8"),
+            "document content",
+        )
+        self.assertFalse(source.exists())
+        self.assertEqual(
+            list(self.destination_folder.iterdir()),
+            [result],
+        )
+
+    def test_move_file_across_devices_cleans_temp_on_hash_failure(self):
+        source = self.source_folder / "document.txt"
+        source.write_text("document content", encoding="utf-8")
+
+        destinations = {"documents": self.destination_folder}
+        file_info = self.create_file_info(
+            source,
+            category="documents",
+        )
+
+        original_stat = Path.stat
+
+        def mocked_stat(path, *args, **kwargs):
+            result = original_stat(path, *args, **kwargs)
+
+            if path == source.resolve():
+                return type(
+                    "MockStat",
+                    (),
+                    {
+                        **{
+                            name: getattr(result, name)
+                            for name in dir(result)
+                            if not name.startswith("_")
+                        },
+                        "st_dev": 1,
+                    },
+                )()
+
+            if path == self.destination_folder.resolve():
+                return type(
+                    "MockStat",
+                    (),
+                    {
+                        **{
+                            name: getattr(result, name)
+                            for name in dir(result)
+                            if not name.startswith("_")
+                        },
+                        "st_dev": 2,
+                    },
+                )()
+
+            return result
+
+        with (
+            patch.object(Path, "stat", mocked_stat),
+            patch(
+                "organizer.file_mover.calculate_hash",
+                side_effect=["source-hash", "different-hash"],
+            ),
         ):
-            print("\nFILE MOVER TEST BAŞARILI!")
-        else:
-            print("\nFILE MOVER TEST BAŞARISIZ!")
+            with self.assertRaises(OSError):
+                move_file(file_info, destinations)
 
-    except Exception as error:
-        print("\nTEST HATASI:", error)
+        self.assertTrue(source.exists())
+        self.assertEqual(
+            list(self.destination_folder.iterdir()),
+            [],
+        )
 
-    finally:
-        print("\n6. ENGINE KAPATILIYOR...")
-        engine.stop()
-        print("Engine kapatıldı.")
+    def test_move_file_cleans_target_when_source_unlink_fails(self):
+        source = self.source_folder / "document.txt"
+        source.write_text("document content", encoding="utf-8")
 
-        print("İşlem geçmişi:", history_path)
+        destinations = {"documents": self.destination_folder}
+        file_info = self.create_file_info(
+            source,
+            category="documents",
+        )
+
+        original_unlink = Path.unlink
+
+        def selective_unlink(path, *args, **kwargs):
+            if path == source.resolve():
+                raise OSError("Simulated source unlink failure")
+
+            return original_unlink(path, *args, **kwargs)
+
+        with patch.object(
+            Path,
+            "unlink",
+            autospec=True,
+            side_effect=selective_unlink,
+        ):
+            with self.assertRaises(OSError):
+                move_file(file_info, destinations)
+
+        self.assertTrue(source.exists())
+        self.assertEqual(
+            list(self.destination_folder.iterdir()),
+            [],
+        )
+
+    def test_move_file_across_devices_cleans_target_when_source_unlink_fails(self):
+        source = self.source_folder / "document.txt"
+        source.write_text("document content", encoding="utf-8")
+
+        destinations = {"documents": self.destination_folder}
+        file_info = self.create_file_info(
+            source,
+            category="documents",
+        )
+
+        original_stat = Path.stat
+        original_unlink = Path.unlink
+
+        def mocked_stat(path, *args, **kwargs):
+            result = original_stat(path, *args, **kwargs)
+
+            if path == source.resolve():
+                return type(
+                    "MockStat",
+                    (),
+                    {
+                        **{
+                            name: getattr(result, name)
+                            for name in dir(result)
+                            if not name.startswith("_")
+                        },
+                        "st_dev": 1,
+                    },
+                )()
+
+            if path == self.destination_folder.resolve():
+                return type(
+                    "MockStat",
+                    (),
+                    {
+                        **{
+                            name: getattr(result, name)
+                            for name in dir(result)
+                            if not name.startswith("_")
+                        },
+                        "st_dev": 2,
+                    },
+                )()
+
+            return result
+
+        def selective_unlink(path, *args, **kwargs):
+            if path == source.resolve():
+                raise OSError("Simulated source unlink failure")
+
+            return original_unlink(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "stat", mocked_stat),
+            patch.object(
+                Path,
+                "unlink",
+                autospec=True,
+                side_effect=selective_unlink,
+            ),
+        ):
+            with self.assertRaises(OSError):
+                move_file(file_info, destinations)
+
+        self.assertTrue(source.exists())
+        self.assertEqual(
+            list(self.destination_folder.iterdir()),
+            [],
+        )
 
 
 if __name__ == "__main__":
-
-    path = input(
-        "Düzenlenecek klasörün yolunu gir: "
-    ).strip().strip('"')
-
-    test_file_mover(path)
+    unittest.main()
