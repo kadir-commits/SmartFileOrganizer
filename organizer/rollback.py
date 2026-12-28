@@ -4,6 +4,7 @@ from core.history_manager import (
     history_file_lock
 )
 
+
 import json
 import hashlib
 import os
@@ -11,7 +12,10 @@ import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 
-from core.rollback_protection import add_protected_file
+from core.rollback_protection import (
+    add_protected_file,
+    is_file_protected
+)
 
 
 # --------------------------------------------------
@@ -99,16 +103,121 @@ def get_record_key(record: dict) -> str:
     ).casefold()
 
 
+
+
+def cleanup_rollback_temporary_file(
+    completed_record: dict,
+    rollback_started_record: dict,
+    root_folder: Path
+) -> None:
+
+    root_folder = Path(root_folder).resolve()
+
+    restored_value = (
+        rollback_started_record.get("restored_path")
+        or completed_record["source_path"]
+    )
+
+    restored_path = Path(restored_value)
+
+    temporary_path = Path(
+        rollback_started_record["temporary_path"]
+    )
+
+    # Sembolik bağlantıları kabul etme.
+    if restored_path.is_symlink() or temporary_path.is_symlink():
+        raise RuntimeError(
+            "Rollback cleanup does not allow symbolic links."
+        )
+
+    restored_path = restored_path.resolve()
+
+    # Geri yüklenen dosya doğrudan kaynak klasöründe olmalı.
+    if restored_path.parent != root_folder:
+        raise ValueError(
+            "Rollback restored path is outside the source folder."
+        )
+
+    # Geçici dosya da doğrudan kaynak klasöründe olmalı.
+    if temporary_path.parent.resolve() != root_folder:
+        raise ValueError(
+            "Rollback temporary file is outside the source folder."
+        )
+
+    if not (
+        temporary_path.name.startswith(".rollback_")
+        and temporary_path.name.endswith(".tmp")
+    ):
+        raise ValueError(
+            "Invalid rollback temporary file name."
+        )
+
+    # Geçici dosya zaten temizlenmiş olabilir.
+    if not temporary_path.exists():
+        return
+
+    if not temporary_path.is_file():
+        raise RuntimeError(
+            "Rollback temporary path is not a regular file."
+        )
+
+    if not restored_path.is_file():
+        raise FileNotFoundError(
+            "Restored file was not found."
+        )
+
+    # İki yol aynı dosya nesnesini göstermeli.
+    if not os.path.samefile(restored_path, temporary_path):
+        raise ValueError(
+            "Temporary file does not match the restored file."
+        )
+
+    expected_hash = completed_record.get("sha256")
+    rollback_hash = rollback_started_record.get("sha256")
+
+    if not expected_hash or expected_hash != rollback_hash:
+        raise ValueError(
+            "Rollback history hash records do not match."
+        )
+
+    if calculate_hash(temporary_path) != expected_hash:
+        raise ValueError(
+            "Temporary file hash verification failed."
+        )
+
+    temporary_path.unlink()
+
+
+
 # --------------------------------------------------
 # ROLLBACK FILE
 # --------------------------------------------------
+
+def get_unique_restore_path(source: Path) -> Path:
+    """
+    Kaynak klasöründe çakışmayan bir geri yükleme yolu bulur.
+    """
+    if not source.exists() and not source.is_symlink():
+        return source
+
+    counter = 1
+
+    while True:
+        candidate = source.with_name(
+            f"{source.stem} ({counter}){source.suffix}"
+        )
+
+        if not candidate.exists() and not candidate.is_symlink():
+            return candidate
+
+        counter += 1
 
 def restore_file(
     record: dict,
     root_folder: Path,
     history_path: Path,
     rollback_started_record: dict | None = None
-) -> None:
+) -> Path:
 
     root_folder = Path(root_folder).resolve()
 
@@ -144,62 +253,84 @@ def restore_file(
             if temporary_path.parent != root_folder:
                 raise ValueError("Geçersiz geçici dosya yolu.")
 
+    restored_path = None
+
+    if rollback_started_record:
+        restored_value = rollback_started_record.get(
+            "restored_path"
+        )
+
+        if restored_value:
+            restored_path = Path(restored_value)
+
+            if restored_path.is_symlink():
+                raise ValueError(
+                    "Geçersiz geri yükleme yolu."
+                )
+
+            restored_path = restored_path.resolve()
+
+            if restored_path.parent != root_folder:
+                raise ValueError(
+                    "Geri yükleme yolu kaynak klasörünün dışında."
+                )
+
     # --------------------------------------------------
     # PREVIOUS ROLLBACK RECOVERY
     # --------------------------------------------------
 
-    if source.exists():
+    if rollback_started_record is not None:
 
-        if rollback_started_record is None:
-            raise FileExistsError(
-                f"Kaynak konumda zaten dosya var: {source}"
-            )
+        recovery_path = restored_path or source
 
-        if temporary_path is None or not temporary_path.is_file():
-            raise RuntimeError(
-                "Önceki rollback işlemi doğrulanamıyor."
-            )
+        if recovery_path.exists():
 
-        if not os.path.samefile(source, temporary_path):
-            raise RuntimeError(
-                "Kaynak dosyanın rollback işlemine ait olduğu doğrulanamadı."
-            )
-
-        if calculate_hash(source) != expected_hash:
-            raise ValueError(
-                "Geri alınan dosyanın hash değeri uyuşmuyor."
-            )
-
-        add_protected_file(
-            source,
-            expected_hash,
-            record["operation_id"]
-        )
-
-        if destination.exists():
-
-            if calculate_hash(destination) != expected_hash:
-                raise ValueError(
-                    "Hedef dosyanın içeriği değişmiş. Silme işlemi reddedildi."
+            if temporary_path is None or not temporary_path.is_file():
+                raise RuntimeError(
+                    "Önceki rollback işlemi doğrulanamıyor."
                 )
 
-            destination.unlink()
+            if not os.path.samefile(recovery_path, temporary_path):
+                raise RuntimeError(
+                    "Geri yüklenen dosyanın rollback işlemine ait olduğu doğrulanamadı."
+                )
 
-        save_history(
-            {
-                "operation_id": record["operation_id"],
-                "event": "file_move_rolled_back",
-                "source_path": str(source),
-                "destination_path": str(destination),
-                "sha256": expected_hash
-            },
-            history_path
-        )
+            if calculate_hash(recovery_path) != expected_hash:
+                raise ValueError(
+                    "Geri alınan dosyanın hash değeri uyuşmuyor."
+                )
 
-        if temporary_path.exists():
-            temporary_path.unlink()
+            add_protected_file(
+                recovery_path,
+                expected_hash,
+                record["operation_id"]
+            )
 
-        return
+            if destination.exists():
+
+                if calculate_hash(destination) != expected_hash:
+                    raise ValueError(
+                        "Hedef dosyanın içeriği değişmiş. Silme işlemi reddedildi."
+                    )
+
+                destination.unlink()
+
+            save_history(
+                {
+                    "operation_id": record["operation_id"],
+                    "event": "file_move_rolled_back",
+                    "source_path": str(source),
+                    "restored_path": str(recovery_path),
+                    "destination_path": str(destination),
+                    "sha256": expected_hash
+                },
+                history_path
+            )
+
+            if temporary_path.exists():
+                temporary_path.unlink()
+
+            return recovery_path
 
     # --------------------------------------------------
     # ORIGINAL DESTINATION VALIDATION
@@ -217,13 +348,41 @@ def restore_file(
         )
 
     # --------------------------------------------------
+    # SELECT RESTORE PATH
+    # --------------------------------------------------
+
+    if restored_path is None:
+
+        if not source.exists() and not source.is_symlink():
+            restored_path = source
+
+        else:
+            source_is_protected = False
+
+            if source.is_file() and not source.is_symlink():
+                source_hash = calculate_hash(source)
+
+                source_is_protected = is_file_protected(
+                    source,
+                    source_hash
+                )
+
+            if source_is_protected:
+                restored_path = get_unique_restore_path(source)
+
+            else:
+                raise FileExistsError(
+                    f"Kaynak konumda zaten dosya var: {source}"
+                )
+
+    # --------------------------------------------------
     # PREPARE TEMPORARY COPY
     # --------------------------------------------------
 
     temporary_is_valid = (
-        temporary_path is not None
-        and temporary_path.is_file()
-        and calculate_hash(temporary_path) == expected_hash
+            temporary_path is not None
+            and temporary_path.is_file()
+            and calculate_hash(temporary_path) == expected_hash
     )
 
     if temporary_is_valid:
@@ -250,7 +409,6 @@ def restore_file(
         try:
             with os.fdopen(descriptor, "wb") as temporary_file:
                 with destination.open("rb") as original_file:
-
                     while chunk := original_file.read(1024 * 1024):
                         temporary_file.write(chunk)
 
@@ -278,31 +436,32 @@ def restore_file(
 
             raise
 
-        save_history(
-            {
-                "operation_id": record["operation_id"],
-                "event": "file_move_rollback_started",
-                "source_path": str(source),
-                "destination_path": str(destination),
-                "temporary_path": str(temporary_path),
-                "sha256": expected_hash
-            },
-            history_path
-        )
+    save_history(
+        {
+            "operation_id": record["operation_id"],
+            "event": "file_move_rollback_started",
+            "source_path": str(source),
+            "restored_path": str(restored_path),
+            "destination_path": str(destination),
+            "temporary_path": str(temporary_path),
+            "sha256": expected_hash
+        },
+        history_path
+    )
 
     # --------------------------------------------------
     # RESTORE WITHOUT OVERWRITING
     # --------------------------------------------------
 
-    os.link(temporary_path, source)
+    os.link(temporary_path, restored_path)
 
-    if calculate_hash(source) != expected_hash:
+    if calculate_hash(restored_path) != expected_hash:
         raise ValueError(
             "Geri yüklenen dosyanın hash doğrulaması başarısız."
         )
 
     add_protected_file(
-        source,
+        restored_path,
         expected_hash,
         record["operation_id"]
     )
@@ -322,6 +481,7 @@ def restore_file(
             "operation_id": record["operation_id"],
             "event": "file_move_rolled_back",
             "source_path": str(source),
+            "restored_path": str(restored_path),
             "destination_path": str(destination),
             "sha256": expected_hash
         },
@@ -330,6 +490,8 @@ def restore_file(
 
     if temporary_path.exists():
         temporary_path.unlink()
+
+    return restored_path
 
 
 # --------------------------------------------------
@@ -401,6 +563,7 @@ def remove_empty_directories(
 # --------------------------------------------------
 # ROLLBACK OPERATION
 # --------------------------------------------------
+
 
 def rollback_operation(
     operation_id: str,
@@ -480,23 +643,44 @@ def rollback_operation(
 
     successful = []
     failed = []
+    cleanup_failed = []
 
     for record in reversed(completed_moves):
 
         key = get_record_key(record)
 
         if key in already_rolled_back:
+
+            rollback_record = rollback_started.get(key)
+
+            if rollback_record is not None:
+                try:
+                    cleanup_rollback_temporary_file(
+                        record,
+                        rollback_record,
+                        root_folder
+                    )
+
+                except Exception as error:
+                    cleanup_failed.append(
+                        {
+                            "source_path": record.get("source_path"),
+                            "destination_path": record.get("destination_path"),
+                            "error": str(error)
+                        }
+                    )
+
             continue
 
         try:
-            restore_file(
+            restored_path = restore_file(
                 record,
                 root_folder,
                 history_path,
                 rollback_started.get(key)
             )
 
-            successful.append(record["source_path"])
+            successful.append(str(restored_path))
 
         except Exception as error:
             failed.append(
@@ -519,5 +703,6 @@ def rollback_operation(
     return {
         "successful": successful,
         "failed": failed,
+        "cleanup_failed": cleanup_failed,
         "removed_directories": removed_directories
     }

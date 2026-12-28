@@ -398,21 +398,50 @@ class MainWindow(QMainWindow):
 
             successful = result.get("successful", [])
             failed = result.get("failed", [])
+            cleanup_failed = result.get("cleanup_failed", [])
 
             self.refresh_history()
 
-            self.statusBar().showMessage(
-                "Geri alma işlemi tamamlandı."
-            )
+            if failed or cleanup_failed:
+                self.statusBar().showMessage(
+                    "Geri alma işlemi tamamlandı; bazı sorunlar var."
+                )
+            else:
+                self.statusBar().showMessage(
+                    "Geri alma işlemi tamamlandı."
+                )
 
-            if failed:
+            if failed and cleanup_failed:
                 QMessageBox.warning(
                     self,
-                    "Geri Alma Tamamlandı",
+                    "Geri Alma Kısmen Tamamlandı",
                     f"Başarıyla geri alınan dosya: {len(successful)}\n"
-                    f"Başarısız dosya: {len(failed)}\n\n"
+                    f"Geri alınamayan dosya: {len(failed)}\n"
+                    f"Temizlenemeyen geçici dosya: {len(cleanup_failed)}\n\n"
+                    "Bazı dosyalar geri alınamadı ve bazı geçici "
+                    "dosyalar temizlenemedi. Ayrıntılar için "
+                    "işlem geçmişini kontrol et."
+                )
+
+            elif failed:
+                QMessageBox.warning(
+                    self,
+                    "Geri Alma Kısmen Tamamlandı",
+                    f"Başarıyla geri alınan dosya: {len(successful)}\n"
+                    f"Geri alınamayan dosya: {len(failed)}\n\n"
                     "Bazı dosyalar geri alınamadı. "
                     "Ayrıntılar için işlem geçmişini kontrol et."
+                )
+
+            elif cleanup_failed:
+                QMessageBox.warning(
+                    self,
+                    "Geri Alma Başarılı - Temizlik Uyarısı",
+                    f"Başarıyla geri alınan dosya: {len(successful)}\n"
+                    f"Temizlenemeyen geçici dosya: {len(cleanup_failed)}\n\n"
+                    "Dosyalar eski konumlarına geri taşındı ancak "
+                    "bazı geçici dosyalar temizlenemedi. "
+                    "Daha sonra tekrar deneyebilirsin."
                 )
 
             else:
@@ -424,11 +453,11 @@ class MainWindow(QMainWindow):
                 )
 
         except (
-            ConnectionError,
-            OSError,
-            EOFError,
-            RuntimeError,
-            ValueError
+                ConnectionError,
+                OSError,
+                EOFError,
+                RuntimeError,
+                ValueError
         ) as error:
 
             QMessageBox.warning(

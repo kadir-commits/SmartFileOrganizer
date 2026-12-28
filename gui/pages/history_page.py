@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QHeaderView
 )
 from PySide6.QtCore import Signal, Qt
+from pathlib import Path
 
 
 class HistoryPage(QWidget):
@@ -60,10 +61,11 @@ class HistoryPage(QWidget):
         # Operations table
 
         self.history_table = QTableWidget()
-        self.history_table.setColumnCount(7)
+        self.history_table.setColumnCount(8)
 
         self.history_table.setHorizontalHeaderLabels([
             "İşlem Tarihi",
+            "Dosyalar",
             "Durum",
             "Başarılı",
             "Başarısız",
@@ -86,18 +88,26 @@ class HistoryPage(QWidget):
         table_header = self.history_table.horizontalHeader()
 
         table_header.setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
+            0, QHeaderView.ResizeMode.ResizeToContents
         )
 
-        for column in range(1, 7):
+        table_header.setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+
+        table_header.setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents
+        )
+
+        for column in range(3, 7):
             table_header.setSectionResizeMode(
                 column,
-                QHeaderView.ResizeMode.ResizeToContents
+                QHeaderView.ResizeMode.Fixed
             )
 
         # Sayaç sütunları
 
-        for column in range(2, 6):
+        for column in range(3, 7):
             table_header.setSectionResizeMode(
                 column,
                 QHeaderView.ResizeMode.Fixed
@@ -107,10 +117,10 @@ class HistoryPage(QWidget):
         # İşlem sütunu
 
         table_header.setSectionResizeMode(
-            6,
+            7,
             QHeaderView.ResizeMode.Fixed
         )
-        self.history_table.setColumnWidth(6, 110)
+        self.history_table.setColumnWidth(7, 110)
 
         self.history_table.verticalHeader().setVisible(False)
 
@@ -214,6 +224,22 @@ class HistoryPage(QWidget):
 
             status = operation.get("status", "unknown")
 
+            file_names = [
+                Path(file.get("source_path") or "").name
+                for file in operation.get("files", [])
+                if file.get("source_path")
+            ]
+
+            visible_names = file_names[:2]
+
+            files_text = ", ".join(visible_names)
+
+            if len(file_names) > 2:
+                files_text += f" (+{len(file_names) - 2})"
+
+            if not files_text:
+                files_text = "—"
+
             status_labels = {
                 "completed": "Tamamlandı",
                 "completed_with_errors": "Hatalı tamamlandı",
@@ -223,6 +249,7 @@ class HistoryPage(QWidget):
 
             values = [
                 timestamp,
+                files_text,
                 status_labels.get(status, status),
                 str(operation.get("successful_count", 0)),
                 str(operation.get("failed_count", 0)),
@@ -244,26 +271,56 @@ class HistoryPage(QWidget):
                 # Tooltip kaldırıldı.
                 self.history_table.setItem(row, column, item)
 
-            rollback_button = QPushButton("Geri Al")
 
             rollback_available = operation.get(
                 "rollback_available",
                 False
             )
 
-            rollback_button.setEnabled(rollback_available)
+            rolled_back_count = operation.get(
+                "rolled_back_count",
+                0
+            )
 
-            rollback_button.clicked.connect(
-                lambda checked=False, operation_id=operation["operation_id"]:
+            if rollback_available:
+
+                rollback_button = QPushButton("↶  Geri Al")
+                rollback_button.setObjectName("rollback_button")
+
+                rollback_button.clicked.connect(
+                    lambda checked=False, operation_id=operation["operation_id"]:
                     self.rollback_requested.emit(operation_id)
-            )
+                )
 
-            # Geri Al butonu artık 6. sütunda.
-            self.history_table.setCellWidget(
-                row,
-                6,
-                rollback_button
-            )
+                self.history_table.setCellWidget(
+                    row,
+                    7,
+                    rollback_button
+                )
+
+            else:
+
+                if rolled_back_count > 0:
+                    label_text = "Geri alındı"
+
+                elif operation.get("protected_count", 0) > 0:
+                    label_text = "Koruma altında"
+
+
+                else:
+
+                    label_text = "—"
+
+                rollback_label = QLabel(label_text)
+                rollback_label.setAlignment(
+                    Qt.AlignmentFlag.AlignCenter
+                )
+
+                self.history_table.setCellWidget(
+                    row,
+                    7,
+                    rollback_label
+                )
 
         return self.history_table.rowCount()
 
@@ -299,7 +356,7 @@ class HistoryPage(QWidget):
             "moved": "Taşındı",
             "failed": "Başarısız",
             "skipped": "Atlandı",
-            "protected": "Koruma nedeniyle atlandı",
+            "protected": "Koruma altında",
             "rolled_back": "Geri alındı"
         }
 
@@ -326,9 +383,24 @@ class HistoryPage(QWidget):
 
             for column, value in enumerate(values):
 
-                item = QTableWidgetItem(str(value))
+                full_value = str(value)
 
-                # Detay tablosunda da tooltip kullanılmıyor.
+                if column in (1, 2) and full_value:
+                    path = Path(full_value)
+
+                    if len(full_value) > 55:
+                        display_value = (
+                            f"...\\{path.parent.name}\\{path.name}"
+                        )
+                    else:
+                        display_value = full_value
+
+                    item = QTableWidgetItem(display_value)
+                    item.setToolTip(full_value)
+
+                else:
+                    item = QTableWidgetItem(full_value)
+
                 self.details_table.setItem(
                     row,
                     column,

@@ -47,6 +47,7 @@ class OrganizerEngine:
     ):
 
         self._rollback_lock = Lock()
+        self._file_operation_lock = Lock()
 
         self.config = load_config()
 
@@ -721,6 +722,10 @@ class OrganizerEngine:
     # ======================================================
 
     def _process_task(self, task: dict) -> str:
+        with self._file_operation_lock:
+            return self._process_task_locked(task)
+
+    def _process_task_locked(self, task: dict) -> str:
 
         source_path = Path(task["path"]).resolve()
 
@@ -947,10 +952,11 @@ class OrganizerEngine:
                     "Operation seçili klasöre ait değil."
                 )
 
-            return rollback_operation(
-                operation_id,
-                self.history_path
-            )
+            with self._file_operation_lock:
+                return rollback_operation(
+                    operation_id,
+                    self.history_path
+                )
 
         finally:
             self._rollback_lock.release()

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from unittest.mock import patch
 from organizer.rollback import rollback_operation
 
 
@@ -171,6 +172,169 @@ class TestRollbackRecovery(unittest.TestCase):
                     self.assertFalse(temporary.exists())
 
             print("\nRECOVERY TESTİ BAŞARILI!")
+
+    def test_completed_rollback_cleans_temporary_file_on_retry(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            original_unlink = Path.unlink
+
+            def fail_temporary_unlink(path, *args, **kwargs):
+                if path == temporary:
+                    raise PermissionError(
+                        "Simulated temporary file cleanup failure"
+                    )
+
+                return original_unlink(path, *args, **kwargs)
+
+            # İlk rollback sırasında yalnızca geçici dosyanın
+            # silinmesini engelliyoruz.
+            with patch.object(
+                    Path,
+                    "unlink",
+                    fail_temporary_unlink
+            ):
+                first_result = rollback_operation(
+                    operation_id,
+                    history_path
+                )
+
+            # Dosya geri yüklenmiş ve hedef kaldırılmış olmalı.
+            self.assertTrue(source.is_file())
+            self.assertFalse(destination.exists())
+
+            # Temizlik başarısız olduğu için geçici dosya kalmalı.
+            self.assertTrue(temporary.exists())
+
+            # İkinci rollback'i normal şekilde çalıştırıyoruz.
+            second_result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            # Beklentimiz: ikinci çalıştırma temizlik yapmalı.
+            self.assertFalse(temporary.exists())
+
+            self.assertEqual(second_result["failed"], [])
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
+
+    def test_cleanup_rejects_temporary_file_with_different_inode(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            # Rollback'in tamamlandığını history üzerinde simüle et.
+            with history_path.open("a", encoding="utf-8") as file:
+                file.write(json.dumps({
+                    "operation_id": operation_id,
+                    "event": "file_move_rolled_back",
+                    "source_path": str(source),
+                    "destination_path": str(destination),
+                    "sha256": expected_hash
+                }) + "\n")
+
+            # Aynı içeriğe sahip ama farklı inode'a ait dosya oluştur.
+            temporary.unlink()
+            temporary.write_bytes(source.read_bytes())
+
+            self.assertEqual(
+                self.calculate_hash(temporary),
+                expected_hash
+            )
+
+            self.assertFalse(
+                os.path.samefile(source, temporary)
+            )
+
+            result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            # Dosya silinmemeli ve hata raporlanmalı.
+            self.assertEqual(len(result["failed"]), 0)
+            self.assertEqual(len(result["cleanup_failed"]), 1)
+            self.assertTrue(source.exists())
+            self.assertTrue(temporary.exists())
+
+    def test_cleanup_rejects_temporary_file_with_wrong_hash(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            with history_path.open("a", encoding="utf-8") as file:
+                file.write(json.dumps({
+                    "operation_id": operation_id,
+                    "event": "file_move_rolled_back",
+                    "source_path": str(source),
+                    "destination_path": str(destination),
+                    "sha256": expected_hash
+                }) + "\n")
+
+            # Hard-link üzerinden içeriği değiştiriyoruz.
+            # Böylece hem source hem temporary aynı inode'u
+            # göstermeye devam ediyor, fakat hash artık farklı.
+            temporary.write_bytes(b"MODIFIED CONTENT")
+
+            self.assertTrue(
+                os.path.samefile(source, temporary)
+            )
+
+            self.assertNotEqual(
+                self.calculate_hash(temporary),
+                expected_hash
+            )
+
+            result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            # Hash doğrulaması başarısız olmalı.
+            self.assertEqual(len(result["failed"]), 0)
+            self.assertEqual(len(result["cleanup_failed"]), 1)
+            self.assertTrue(source.exists())
+            self.assertTrue(temporary.exists())
 
 
 if __name__ == "__main__":
