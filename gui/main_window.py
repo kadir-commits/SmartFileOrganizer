@@ -1,6 +1,5 @@
 import sys
 
-
 from pathlib import Path
 
 from gui.engine_client import EngineClient
@@ -32,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from PySide6.QtCore import QTimer
+
 
 
 class MainWindow(QMainWindow):
@@ -289,11 +289,9 @@ class MainWindow(QMainWindow):
         if index == 2:
             self.refresh_rules()
 
-
     def refresh_history(self):
 
         if not self.selected_folder:
-
             self.history_page.display_operations([])
 
             self.statusBar().showMessage(
@@ -324,10 +322,10 @@ class MainWindow(QMainWindow):
                 )
 
         except (
-            ConnectionError,
-            OSError,
-            EOFError,
-            RuntimeError
+                ConnectionError,
+                OSError,
+                EOFError,
+                RuntimeError
         ) as error:
 
             QMessageBox.warning(

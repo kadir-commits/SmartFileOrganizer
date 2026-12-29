@@ -696,7 +696,7 @@ class OrganizerEngine:
                         task["operation_id"],
                         "file_move_failed",
                         self.history_path,
-                        source_path=str(task["path"]),
+                        source_path=str(Path(task["path"]).resolve()),
                         error=str(error)
                     )
 

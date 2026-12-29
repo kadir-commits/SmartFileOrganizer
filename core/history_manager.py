@@ -14,14 +14,12 @@ from contextlib import contextmanager
 
 _HISTORY_THREAD_LOCK = threading.Lock()
 
-
 # --------------------------------------------------
 # TIMESTAMP
 # --------------------------------------------------
 
 def get_timestamp() -> str:
     return datetime.now(timezone.utc).isoformat()
-
 
 # --------------------------------------------------
 # PROCESS LOCK
@@ -128,7 +126,6 @@ def append_history_record(
             file.flush()
             os.fsync(file.fileno())
 
-
 # --------------------------------------------------
 # EVENT RECORDING
 # --------------------------------------------------
@@ -151,7 +148,6 @@ def record_event(
         record,
         history_path
     )
-
 
 # --------------------------------------------------
 # OPERATION CREATION
@@ -305,7 +301,6 @@ def read_operations(
     records = load_all_history_records(history_path)
 
     operations = {}
-    normalized_source_paths = {}
 
     # --------------------------------------------------
     # GROUP RECORDS
@@ -336,18 +331,10 @@ def read_operations(
         operation = operations[operation_id]
         event = record.get("event")
 
-        # --------------------------------------------------
-        # OPERATION STARTED
-        # --------------------------------------------------
-
         if event == "operation_started":
 
             operation["source_folder"] = record.get("source_folder")
             operation["timestamp"] = record.get("timestamp")
-
-        # --------------------------------------------------
-        # OPERATION FINISHED
-        # --------------------------------------------------
 
         elif event == "operation_finished":
 
@@ -355,10 +342,6 @@ def read_operations(
                 "status",
                 "unknown"
             )
-
-        # --------------------------------------------------
-        # FILE EVENTS
-        # --------------------------------------------------
 
         elif event in {
             "file_move_completed",
@@ -373,15 +356,7 @@ def read_operations(
             if not source_path:
                 continue
 
-            # Aynı dosya yolunu tekrar tekrar çözümlemeyi önle.
-            file_key = normalized_source_paths.get(source_path)
-
-            if file_key is None:
-                file_key = str(
-                    Path(source_path).resolve()
-                ).casefold()
-
-                normalized_source_paths[source_path] = file_key
+            file_key = source_path.casefold()
 
             file_info = operation["_file_map"].get(file_key)
 
@@ -439,7 +414,6 @@ def read_operations(
 
     result = []
 
-    # Seçilen klasörü yalnızca bir kez çözümle.
     target_folder = None
     normalized_folders = {}
 
@@ -486,7 +460,6 @@ def read_operations(
             - operation["rolled_back_count"]
         )
 
-        # Geri alma durumunu operasyon durumundan ayır.
         if operation["rolled_back_count"] == 0:
             operation["rollback_status"] = "not_started"
 
@@ -504,7 +477,6 @@ def read_operations(
             and operation["remaining_count"] > 0
         )
 
-        # Kaynak klasör filtresi.
         if source_folder is not None:
 
             operation_folder = operation["source_folder"]
