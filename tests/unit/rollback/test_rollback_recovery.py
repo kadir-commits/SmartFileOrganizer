@@ -336,6 +336,54 @@ class TestRollbackRecovery(unittest.TestCase):
             self.assertTrue(source.exists())
             self.assertTrue(temporary.exists())
 
+    def test_recovery_after_rollback_started_before_source_created(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            # Kesintiyi, rollback_started kaydından sonra
+            # fakat kaynak dosya oluşturulmadan önce simüle et.
+            source.unlink()
+
+            # Kesinti sonrası beklenen başlangıç durumu.
+            self.assertFalse(source.exists())
+            self.assertTrue(destination.exists())
+            self.assertTrue(temporary.exists())
+
+            result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            # Recovery başarılı olmalı.
+            self.assertEqual(result["failed"], [])
+            self.assertEqual(
+                result["successful"],
+                [str(source)]
+            )
+
+            # Kaynak dosya doğru içerikle oluşturulmalı.
+            self.assertTrue(source.is_file())
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
+
+            # Hedef ve geçici dosya temizlenmeli.
+            self.assertFalse(destination.exists())
+            self.assertFalse(temporary.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

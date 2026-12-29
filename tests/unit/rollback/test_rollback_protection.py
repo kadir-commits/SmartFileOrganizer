@@ -187,6 +187,128 @@ class TestRollbackProtection(unittest.TestCase):
 
         self.assertEqual(records, {"protected_files": []})
 
+    def test_same_path_with_new_hash_replaces_existing_record(self):
+        original_hash = self.calculate_hash(self.test_file)
+
+        protection.add_protected_file(
+            self.test_file,
+            original_hash,
+            "first-operation"
+        )
+
+        self.test_file.write_text(
+            "NEW FILE CONTENT",
+            encoding="utf-8"
+        )
+
+        new_hash = self.calculate_hash(self.test_file)
+
+        self.assertNotEqual(original_hash, new_hash)
+
+        protection.add_protected_file(
+            self.test_file,
+            new_hash,
+            "second-operation"
+        )
+
+        records = self.load_records()
+
+        self.assertEqual(len(records["protected_files"]), 1)
+
+        record = records["protected_files"][0]
+
+        self.assertEqual(record["sha256"], new_hash)
+        self.assertEqual(
+            record["operation_id"],
+            "second-operation"
+        )
+
+        self.assertTrue(
+            protection.is_file_protected(
+                self.test_file,
+                new_hash
+            )
+        )
+
+    def test_different_paths_with_same_hash_are_independent(self):
+        first_hash = self.calculate_hash(self.test_file)
+
+        second_file = self.root / "second_file.txt"
+        second_file.write_bytes(self.test_file.read_bytes())
+
+        second_hash = self.calculate_hash(second_file)
+
+        self.assertEqual(first_hash, second_hash)
+
+        protection.add_protected_file(
+            self.test_file,
+            first_hash,
+            "first-operation"
+        )
+
+        protection.add_protected_file(
+            second_file,
+            second_hash,
+            "second-operation"
+        )
+
+        records = self.load_records()
+
+        self.assertEqual(len(records["protected_files"]), 2)
+
+        self.assertTrue(
+            protection.is_file_protected(
+                self.test_file,
+                first_hash
+            )
+        )
+
+        self.assertTrue(
+            protection.is_file_protected(
+                second_file,
+                second_hash
+            )
+        )
+
+        # İlk dosyanın korumasını kaldır.
+        protection.remove_protected_file(self.test_file)
+
+        self.assertFalse(
+            protection.is_file_protected(
+                self.test_file,
+                first_hash
+            )
+        )
+
+        self.assertTrue(
+            protection.is_file_protected(
+                second_file,
+                second_hash
+            )
+        )
+
+    def test_deleted_file_removes_stale_protection(self):
+        file_hash = self.calculate_hash(self.test_file)
+
+        protection.add_protected_file(
+            self.test_file,
+            file_hash,
+            self.operation_id
+        )
+
+        self.test_file.unlink()
+
+        result = protection.is_file_protected(
+            self.test_file,
+            file_hash
+        )
+
+        self.assertFalse(result)
+
+        records = self.load_records()
+
+        self.assertEqual(records["protected_files"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

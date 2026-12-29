@@ -189,6 +189,7 @@ def add_protected_file(path, sha256, operation_id):
 # CHECK PROTECTION
 # --------------------------------------------------
 
+
 def is_file_protected(path, sha256):
     """Check whether a file is protected by rollback."""
 
@@ -210,6 +211,20 @@ def is_file_protected(path, sha256):
             if record_path != normalized_path:
                 continue
 
+            # File no longer exists.
+            # Remove its outdated protection record.
+            if not Path(record["path"]).is_file():
+
+                filtered_records = [
+                    item
+                    for item in records
+                    if normalize_path(item["path"]) != normalized_path
+                ]
+
+                save_protection_records(filtered_records)
+
+                return False
+
             if record["sha256"].lower() == sha256.lower():
                 return True
 
@@ -227,6 +242,7 @@ def is_file_protected(path, sha256):
             return False
 
         return False
+
 
 
 # --------------------------------------------------

@@ -6,6 +6,7 @@ import unittest
 
 from pathlib import Path
 from unittest.mock import patch
+from core.task_manager import TaskManager
 
 from core.engine import OrganizerEngine
 from core.rollback_protection import (
@@ -328,6 +329,56 @@ class TestEngineRollbackProtection(unittest.TestCase):
         self.assertFalse(destination.exists())
 
         self.assertFalse(self.engine._file_operation_lock.lock.locked())
+
+    def test_rollback_rejects_queued_task(self):
+        file_path = self.source_folder / "queued.txt"
+        file_path.write_text("queued content", encoding="utf-8")
+
+        self.engine.task_manager = TaskManager()
+
+        self.engine.task_manager.add_task({
+            "type": "organize_file",
+            "path": str(file_path)
+        })
+
+        status = self.engine.task_manager.get_status()
+        self.assertEqual(status["pending_tasks"], 1)
+
+        operation_id = "queued-operation"
+        self.engine._operation_remaining[operation_id] = 1
+
+        with self.assertRaisesRegex(
+                RuntimeError,
+                "Operation hâlâ devam ediyor"
+        ):
+            self.engine.rollback(operation_id)
+
+    def test_rollback_rejects_processing_task(self):
+        file_path = self.source_folder / "processing.txt"
+        file_path.write_text("processing content", encoding="utf-8")
+
+        self.engine.task_manager = TaskManager()
+
+        self.engine.task_manager.add_task({
+            "type": "organize_file",
+            "path": str(file_path)
+        })
+
+        task = self.engine.task_manager.get_task(timeout=0)
+
+        self.assertIsNotNone(task)
+
+        status = self.engine.task_manager.get_status()
+        self.assertEqual(status["active_tasks"], 1)
+
+        operation_id = "processing-operation"
+        self.engine._operation_remaining[operation_id] = 1
+
+        with self.assertRaisesRegex(
+                RuntimeError,
+                "Operation hâlâ devam ediyor"
+        ):
+            self.engine.rollback(operation_id)
 
 
 if __name__ == "__main__":
