@@ -5,7 +5,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-
+import organizer.rollback as rollback_module
+import core.rollback_protection as protection_module
 from unittest.mock import patch
 from organizer.rollback import rollback_operation
 
@@ -384,6 +385,344 @@ class TestRollbackRecovery(unittest.TestCase):
             self.assertFalse(destination.exists())
             self.assertFalse(temporary.exists())
 
+    def test_recovery_after_destination_unlink_failure(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            original_unlink = Path.unlink
+
+            def fail_destination_unlink(path, *args, **kwargs):
+                if path == destination:
+                    raise PermissionError(
+                        "Simulated destination deletion failure"
+                    )
+
+                return original_unlink(path, *args, **kwargs)
+
+            # İlk denemede yalnızca hedef dosyanın silinmesini engelle.
+            with patch.object(
+                Path,
+                "unlink",
+                fail_destination_unlink
+            ):
+                first_result = rollback_operation(
+                    operation_id,
+                    history_path
+                )
+
+            # İlk denemede hata raporlanmalı.
+            self.assertEqual(len(first_result["failed"]), 1)
+
+            # Kaynak ve hedef dosyalar korunmuş olmalı.
+            self.assertTrue(source.is_file())
+            self.assertTrue(destination.is_file())
+
+            # Kaynak ile geçici dosya aynı dosya nesnesi olmalı.
+            self.assertTrue(
+                os.path.samefile(source, temporary)
+            )
+
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
+
+            # İkinci denemede artık silme engeli yok.
+            second_result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            # Kurtarma başarılı olmalı.
+            self.assertEqual(second_result["failed"], [])
+            self.assertEqual(second_result["cleanup_failed"], [])
+
+            self.assertTrue(source.is_file())
+            self.assertFalse(destination.exists())
+            self.assertFalse(temporary.exists())
+
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
+
+    def test_recovery_after_rollback_history_write_failure(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            original_save_history = rollback_module.save_history
+
+            def fail_rollback_completion(record, path):
+                if record.get("event") == "file_move_rolled_back":
+                    raise OSError("Simulated history write failure")
+
+                return original_save_history(record, path)
+
+            # İlk denemede yalnızca tamamlanma kaydını engelle.
+            with patch.object(
+                    rollback_module,
+                    "save_history",
+                    side_effect=fail_rollback_completion
+            ):
+                first_result = rollback_operation(
+                    operation_id,
+                    history_path
+                )
+
+            # Fiziksel rollback gerçekleşmiş olmalı.
+            self.assertEqual(len(first_result["failed"]), 1)
+            self.assertTrue(source.is_file())
+            self.assertFalse(destination.exists())
+            self.assertTrue(temporary.exists())
+
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
+
+            # History içerisinde tamamlanma kaydı bulunmamalı.
+            records = [
+                json.loads(line)
+                for line in history_path.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                if line.strip()
+            ]
+
+            self.assertFalse(any(
+                record.get("event") == "file_move_rolled_back"
+                for record in records
+            ))
+
+            # İkinci denemede geçmiş kaydı normal yazılabilmeli.
+            second_result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            self.assertEqual(second_result["failed"], [])
+            self.assertEqual(second_result["cleanup_failed"], [])
+            self.assertTrue(source.is_file())
+            self.assertFalse(destination.exists())
+            self.assertFalse(temporary.exists())
+
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
+
+            # Tamamlanma kaydı artık history içerisinde bulunmalı.
+            records = [
+                json.loads(line)
+                for line in history_path.read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                if line.strip()
+            ]
+
+            self.assertTrue(any(
+                record.get("event") == "file_move_rolled_back"
+                for record in records
+            ))
+
+    def test_recovery_after_protection_save_failure(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            protection_path = root / "rollback_protection.json"
+            original_replace = Path.replace
+
+            def fail_protection_replace(path, target):
+                if path == protection_path.with_suffix(".tmp"):
+                    raise PermissionError(
+                        "Simulated protection file save failure"
+                    )
+
+                return original_replace(path, target)
+
+            # Her iki denemede de testin kendi koruma dosyasını kullan.
+            with patch.object(
+                    protection_module,
+                    "ROLLBACK_PROTECTION_PATH",
+                    protection_path
+            ):
+                # İlk deneme: koruma kaydının yazılmasını engelle.
+                with patch.object(
+                        Path,
+                        "replace",
+                        fail_protection_replace
+                ):
+                    first_result = rollback_operation(
+                        operation_id,
+                        history_path
+                    )
+
+                # İlk deneme başarısız olmalı.
+                self.assertEqual(len(first_result["failed"]), 1)
+
+                # İki dosya da korunmalı.
+                self.assertTrue(source.is_file())
+                self.assertTrue(destination.is_file())
+                self.assertTrue(temporary.is_file())
+
+                self.assertEqual(
+                    self.calculate_hash(source),
+                    expected_hash
+                )
+
+                records = protection_module.load_protection_records()
+                self.assertEqual(records, [])
+
+                # İkinci deneme: artık dosya yazımına engel yok.
+                second_result = rollback_operation(
+                    operation_id,
+                    history_path
+                )
+
+                self.assertEqual(second_result["failed"], [])
+                self.assertTrue(source.is_file())
+                self.assertFalse(destination.exists())
+                self.assertFalse(temporary.exists())
+
+                self.assertEqual(
+                    self.calculate_hash(source),
+                    expected_hash
+                )
+
+                # Yalnızca bu testin koruma kaydı bulunmalı.
+                records = protection_module.load_protection_records()
+                self.assertEqual(len(records), 1)
+
+    def test_recovery_after_rollback_started_history_write_failure(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            (
+                operation_id,
+                source,
+                destination,
+                temporary,
+                history_path,
+                expected_hash
+            ) = self.create_interrupted_rollback(
+                root,
+                destination_still_exists=True
+            )
+
+            # Mevcut kesintiyi temizle: rollback henüz başlamamış olmalı.
+            source.unlink()
+            temporary.unlink()
+
+            records = [
+                json.loads(line)
+                for line in history_path.read_text(encoding="utf-8").splitlines()
+            ]
+
+            records = [
+                record for record in records
+                if record.get("event") != "file_move_rollback_started"
+            ]
+
+            with history_path.open("w", encoding="utf-8") as file:
+                for record in records:
+                    file.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+            original_save_history = rollback_module.save_history
+            calls = []
+
+            def fail_rollback_started(record, path):
+                calls.append(record.get("event"))
+
+                if record.get("event") == "file_move_rollback_started":
+                    raise OSError("Simulated rollback start history failure")
+
+                return original_save_history(record, path)
+
+            with patch.object(
+                    rollback_module,
+                    "save_history",
+                    side_effect=fail_rollback_started
+            ):
+                first_result = rollback_operation(
+                    operation_id,
+                    history_path
+                )
+
+            # Başlangıç kaydı yazılmaya çalışılmış olmalı.
+            self.assertIn("file_move_rollback_started", calls)
+
+            # İlk işlem başarısız olmalı.
+            self.assertEqual(len(first_result["failed"]), 1)
+
+            # Hedef korunmalı, kaynak henüz oluşturulmamalı.
+            self.assertFalse(source.exists())
+            self.assertTrue(destination.is_file())
+
+            self.assertEqual(
+                self.calculate_hash(destination),
+                expected_hash
+            )
+
+            # Başarısız başlangıçtan sahipsiz geçici dosya kalmamalı.
+            temporary_files = list(root.glob(".rollback_*.tmp"))
+            self.assertEqual(temporary_files, [])
+
+            # İkinci deneme normal çalışmalı.
+            second_result = rollback_operation(
+                operation_id,
+                history_path
+            )
+
+            self.assertEqual(second_result["failed"], [])
+            self.assertEqual(second_result["cleanup_failed"], [])
+
+            self.assertTrue(source.is_file())
+            self.assertFalse(destination.exists())
+
+            self.assertEqual(
+                self.calculate_hash(source),
+                expected_hash
+            )
 
 if __name__ == "__main__":
     unittest.main()

@@ -379,6 +379,7 @@ def restore_file(
     # PREPARE TEMPORARY COPY
     # --------------------------------------------------
 
+    temporary_created = False
     temporary_is_valid = (
             temporary_path is not None
             and temporary_path.is_file()
@@ -405,6 +406,7 @@ def restore_file(
         )
 
         temporary_path = Path(temporary_name)
+        temporary_created = True
 
         try:
             with os.fdopen(descriptor, "wb") as temporary_file:
@@ -436,18 +438,31 @@ def restore_file(
 
             raise
 
-    save_history(
-        {
-            "operation_id": record["operation_id"],
-            "event": "file_move_rollback_started",
-            "source_path": str(source),
-            "restored_path": str(restored_path),
-            "destination_path": str(destination),
-            "temporary_path": str(temporary_path),
-            "sha256": expected_hash
-        },
-        history_path
-    )
+    try:
+        save_history(
+            {
+                "operation_id": record["operation_id"],
+                "event": "file_move_rollback_started",
+                "source_path": str(source),
+                "restored_path": str(restored_path),
+                "destination_path": str(destination),
+                "temporary_path": str(temporary_path),
+                "sha256": expected_hash
+            },
+            history_path
+        )
+
+    except Exception as error:
+
+        if temporary_created and temporary_path.exists():
+            try:
+                temporary_path.unlink()
+            except OSError as cleanup_error:
+                error.add_note(
+                    f"Temporary file cleanup failed: {cleanup_error}"
+                )
+
+        raise
 
     # --------------------------------------------------
     # RESTORE WITHOUT OVERWRITING
