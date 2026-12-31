@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from core.task_manager import TaskManager
+from core.history_manager import get_operation_history_path
 
 from core.engine import OrganizerEngine
 from core.rollback_protection import (
@@ -93,7 +94,12 @@ class TestEngineRollbackProtection(unittest.TestCase):
         )
 
         # History kaydında koruma nedeniyle atlandığı görülmeli.
-        history = self.history_path.read_text(encoding="utf-8")
+        operation_history_path = get_operation_history_path(
+            "engine-test-operation",
+            self.history_path
+        )
+
+        history = operation_history_path.read_text(encoding="utf-8")
 
         self.assertIn("file_move_skipped", history)
         self.assertIn("File is protected by rollback.", history)

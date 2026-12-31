@@ -1,10 +1,4 @@
 
-from core.history_manager import (
-    append_history_record,
-    history_file_lock
-)
-
-
 import json
 import hashlib
 import os
@@ -12,11 +6,16 @@ import tempfile
 from pathlib import Path
 from datetime import datetime, timezone
 
+from core.history_manager import (
+    append_history_record,
+    history_file_lock,
+    get_history_path_for_operation
+)
+
 from core.rollback_protection import (
     add_protected_file,
     is_file_protected
 )
-
 
 # --------------------------------------------------
 # HASH
@@ -36,8 +35,17 @@ def calculate_hash(path: Path) -> str:
 # HISTORY
 # --------------------------------------------------
 
-def load_history(history_path: Path) -> list:
+def load_history(
+    history_path: Path,
+    operation_id: str | None = None
+) -> list:
     history_path = Path(history_path)
+
+    if operation_id is not None:
+        history_path = get_history_path_for_operation(
+            operation_id,
+            history_path
+        )
 
     if not history_path.is_file():
         raise FileNotFoundError(
@@ -69,16 +77,18 @@ def load_history(history_path: Path) -> list:
 
 def save_history(record: dict, history_path: Path) -> None:
     record = record.copy()
+    record.setdefault("timestamp", datetime.now(timezone.utc).isoformat())
 
-    record.setdefault(
-        "timestamp",
-        datetime.now(timezone.utc).isoformat()
-    )
+    operation_id = record.get("operation_id")
+    if not operation_id:
+        raise ValueError("History kaydı operation_id içermelidir.")
 
-    append_history_record(
-        record,
+    target_history_path = get_history_path_for_operation(
+        operation_id,
         history_path
     )
+
+    append_history_record(record, target_history_path)
 
 
 # --------------------------------------------------
@@ -585,7 +595,7 @@ def rollback_operation(
     history_path: Path
 ) -> dict:
 
-    history = load_history(history_path)
+    history = load_history(history_path, operation_id)
 
     operation_records = [
         record
@@ -706,7 +716,7 @@ def rollback_operation(
                 }
             )
 
-    updated_history = load_history(history_path)
+    updated_history = load_history(history_path, operation_id)
 
     removed_directories = remove_empty_directories(
         updated_history,

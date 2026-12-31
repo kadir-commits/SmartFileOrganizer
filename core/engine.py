@@ -925,7 +925,7 @@ class OrganizerEngine:
                     )
 
             # Operasyonun geçmiş kaydını oku.
-            history = load_history(self.history_path)
+            history = load_history(self.history_path, operation_id)
 
             operation_started = next(
                 (

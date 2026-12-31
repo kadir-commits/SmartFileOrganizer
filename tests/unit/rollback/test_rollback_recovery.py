@@ -724,5 +724,81 @@ class TestRollbackRecovery(unittest.TestCase):
                 expected_hash
             )
 
+
+    def test_malformed_legacy_history_blocks_legacy_operation_rollbacks(self):
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            operations = []
+            records = []
+
+            for operation_id in ("operation-A", "operation-B"):
+                source = root / f"{operation_id}.txt"
+
+                category_folder = root / f"documents_{operation_id}"
+                category_folder.mkdir()
+
+                destination = category_folder / source.name
+                content = f"Content for {operation_id}".encode()
+
+                destination.write_bytes(content)
+
+                expected_hash = self.calculate_hash(destination)
+
+                records.extend([
+                    {
+                        "operation_id": operation_id,
+                        "event": "operation_started",
+                        "source_folder": str(root)
+                    },
+                    {
+                        "operation_id": operation_id,
+                        "event": "file_move_completed",
+                        "source_path": str(source),
+                        "destination_path": str(destination),
+                        "sha256": expected_hash
+                    },
+                    {
+                        "operation_id": operation_id,
+                        "event": "operation_finished",
+                        "status": "completed"
+                    }
+                ])
+
+                operations.append((operation_id, source, destination))
+
+                # İki operasyon arasına bozuk kayıt ekle.
+                if operation_id == "operation-A":
+                    records.append(None)
+
+            history_path = root / "history.jsonl"
+
+            with history_path.open("w", encoding="utf-8") as file:
+                for record in records:
+                    if record is None:
+                        file.write('{"operation_id": "broken",\n')
+                    else:
+                        file.write(
+                            json.dumps(record, ensure_ascii=False) + "\n"
+                        )
+
+            for operation_id, source, destination in operations:
+
+                with self.subTest(operation=operation_id):
+
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        "bozuk kayıt: 4"
+                    ):
+                        rollback_operation(
+                            operation_id,
+                            history_path
+                        )
+
+                    # Geri alma başlamamış olmalı.
+                    self.assertFalse(source.exists())
+                    self.assertTrue(destination.is_file())
+
 if __name__ == "__main__":
     unittest.main()

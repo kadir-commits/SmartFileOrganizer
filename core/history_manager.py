@@ -126,6 +126,77 @@ def append_history_record(
             file.flush()
             os.fsync(file.fileno())
 
+def get_operation_history_path(
+    operation_id: str,
+    history_path: Path
+) -> Path:
+
+    history_path = Path(history_path).resolve()
+
+    return (
+        history_path.parent
+        / "history"
+        / f"{operation_id}.jsonl"
+    )
+
+def _legacy_history_contains_operation(
+    operation_id: str,
+    history_path: Path
+) -> bool:
+
+    history_path = Path(history_path).resolve()
+
+    if not history_path.is_file():
+        return False
+
+    with history_file_lock(history_path):
+
+        with history_path.open("r", encoding="utf-8") as file:
+
+            for line in file:
+
+                if not line.strip():
+                    continue
+
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+
+                if (
+                    isinstance(record, dict)
+                    and record.get("operation_id") == operation_id
+                ):
+                    return True
+
+    return False
+
+
+def get_history_path_for_operation(
+    operation_id: str,
+    history_path: Path
+) -> Path:
+
+    history_path = Path(history_path).resolve()
+
+    operation_history_path = get_operation_history_path(
+        operation_id,
+        history_path
+    )
+
+    if operation_history_path.is_file():
+        return operation_history_path
+
+    if _legacy_history_contains_operation(
+        operation_id,
+        history_path
+    ):
+        return history_path
+
+    raise FileNotFoundError(
+        f"Operation history bulunamadı: {operation_id}"
+    )
+
 # --------------------------------------------------
 # EVENT RECORDING
 # --------------------------------------------------
@@ -144,62 +215,43 @@ def record_event(
         **details
     }
 
+    operation_history_path = get_operation_history_path(
+        operation_id,
+        history_path
+    )
+
+    if operation_history_path.is_file():
+        target_history_path = operation_history_path
+
+    elif _legacy_history_contains_operation(
+        operation_id,
+        history_path
+    ):
+        target_history_path = Path(history_path).resolve()
+
+    else:
+        target_history_path = operation_history_path
+
     append_history_record(
         record,
-        history_path
+        target_history_path
     )
 
 # --------------------------------------------------
 # OPERATION CREATION
 # --------------------------------------------------
-
-def create_operation(
-    source_folder: Path,
-    history_path: Path
-) -> dict:
-
-    operation = {
-        "operation_id": str(uuid.uuid4()),
-        "source_folder": str(
-            Path(source_folder).resolve()
-        ),
-        "timestamp": get_timestamp(),
-        "status": "in_progress"
-    }
-
-    record_event(
-        operation["operation_id"],
-        "operation_started",
-        history_path,
-        source_folder=operation["source_folder"],
-        status="in_progress"
-    )
-
-    return operation
-
-
-def read_history_records(
-    history_path: Path,
-    limit: int = 100,
-    source_folder: str | None = None
-) -> list[dict]:
-
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
-        raise ValueError("Limit must be a positive integer.")
+def _read_history_file(history_path: Path) -> list[dict]:
 
     history_path = Path(history_path).resolve()
 
-    if not history_path.exists():
+    if not history_path.is_file():
         return []
 
     records = []
 
     with history_file_lock(history_path):
 
-        with history_path.open(
-            "r",
-            encoding="utf-8"
-        ) as file:
+        with history_path.open("r", encoding="utf-8") as file:
 
             for line in file:
 
@@ -216,6 +268,55 @@ def read_history_records(
 
                 if isinstance(record, dict):
                     records.append(record)
+
+    return records
+
+def create_operation(
+    source_folder: Path,
+    history_path: Path
+) -> dict:
+
+    operation = {
+        "operation_id": str(uuid.uuid4()),
+        "source_folder": str(
+            Path(source_folder).resolve()
+        ),
+        "timestamp": get_timestamp(),
+        "status": "in_progress"
+    }
+
+    operation_history_path = get_operation_history_path(
+        operation["operation_id"],
+        history_path
+    )
+
+    record = {
+        "operation_id": operation["operation_id"],
+        "event": "operation_started",
+        "timestamp": operation["timestamp"],
+        "source_folder": operation["source_folder"],
+        "status": "in_progress"
+    }
+
+    append_history_record(
+        record,
+        operation_history_path
+    )
+
+    return operation
+
+def read_history_records(
+    history_path: Path,
+    limit: int = 100,
+    source_folder: str | None = None
+) -> list[dict]:
+
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+        raise ValueError("Limit must be a positive integer.")
+
+    history_path = Path(history_path).resolve()
+
+    records = load_all_history_records(history_path)
 
     if source_folder is not None:
 
@@ -258,33 +359,25 @@ def load_all_history_records(history_path: Path) -> list[dict]:
 
     history_path = Path(history_path).resolve()
 
-    if not history_path.exists():
-        return []
-
     records = []
 
-    with history_file_lock(history_path):
+    # Legacy history
+    records.extend(
+        _read_history_file(history_path)
+    )
 
-        with history_path.open(
-            "r",
-            encoding="utf-8"
-        ) as file:
+    # Operation-scoped histories
+    operation_history_dir = (
+        history_path.parent / "history"
+    )
 
-            for line in file:
+    if operation_history_dir.is_dir():
 
-                line = line.strip()
+        for operation_history_path in operation_history_dir.glob("*.jsonl"):
 
-                if not line:
-                    continue
-
-                try:
-                    record = json.loads(line)
-
-                except json.JSONDecodeError:
-                    continue
-
-                if isinstance(record, dict):
-                    records.append(record)
+            records.extend(
+                _read_history_file(operation_history_path)
+            )
 
     return records
 
